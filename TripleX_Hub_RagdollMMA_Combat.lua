@@ -1,6 +1,9 @@
 --[[
-    TripleX Hub | Ragdoll MMA (เกม "Combat" PlaceId 100580661895757) | Delta iOS  (v9)
+    TripleX Hub | Ragdoll MMA (เกม "Combat" PlaceId 100580661895757) | Delta iOS  (v10)
     UI = AstraUI ตัวเดียวกับ TripleX_29 / Hub Ragdoll MMA เดิม
+
+    v10: ความจำ AI (อัตราเข้าของท่า/คอมโบแยกตามคู่ต่อสู้ + ทายท่าต่อไปของศัตรู, บันทึก AI_Learn.json, จำวิธีเดิน)
+         แผนตีลำตัวก่อนแล้วหาหัว (StaminaMax เป้า) · ดั้ม Grapple/พื้น/จับขาครบทุก key + ตัวบันทึกสถานะระหว่างสู้ (GrappleLog.txt)
 
     v9: แตะก้านคอสวนตอนศัตรูออกหมัด (หมัดที่ 2 ของ 1-2 สวนเกือบทุกครั้ง) · หลบหมัดแล้วสวนก้านคอ
         คอมโบ 1-2 / 1-2-ฮุก / 1-2-ก้านคอ / ต่อยลำตัว-ก้านคอ / เตะขา-ครอส-ก้านคอ ต่อท่าตอนท่าก่อนดึงกลับ
@@ -1636,6 +1639,10 @@ cb = {
     snapCombo = 0.85,      -- โอกาสสวนหมัดที่สองของคอมโบ (1-2)
     counterKick = 0.6,     -- เค้าเตอร์หลังหลบ/กันหมัด ใช้เตะก้านคอ
     comboRate = 0.45,      -- โอกาสเปิดคอมโบเมื่อบุกเอง
+    -- v10
+    learnOn = true,        -- เรียนว่าท่า/คอมโบไหนเข้า + ท่าต่อไปของศัตรู บันทึกลง AI_Learn.json
+    bodyPlan = true,       -- ช่วงแรกเน้นลำตัว (ดูด StaminaMax ของเป้า) แล้วเปลี่ยนไปหาหัว
+    bodyUntil = 0.55,      -- เปลี่ยนไปหาหัวเมื่อ StaminaMax ของเป้า ≤ สัดส่วนนี้ของ 100
     defMode = DEF_SMART,
     slipLead = 0.08,       -- หลบก่อนท่าถึงกี่วินาที
     slipMinWindup = 0.1,   -- ถ้าเหลือเวลาน้อยกว่านี้ ไม่ทันหลบ → กันแทน
@@ -1975,7 +1982,7 @@ end
 
 -- ----- ป้องกันอัจฉริยะ: เลือก หลบ (Slip ทิศที่เหมาะกับท่า) หรือ กัน ตามเวลาที่เหลือ + สตามินา -----
 -- จาก config: Slip.Stamina = 4.5 / Slip.Time = 0.55 แต่ตอนกัน StaminaRegenBlocking = 0.35 → หลบคุ้มกว่ากันเกือบทุกกรณี
-local SLIP_FOR = {
+X.SLIP_FOR = {
     straight = { "Left", "Right" }, -- หมัดตรง: หลบข้าง
     overhand = { "Left", "Right" }, -- โอเวอร์แฮนด์/ซูเปอร์แมน: หลบข้าง
     spin = { "Duck" },              -- หมุนแบ็คฟิสต์/ศอก: ก้ม
@@ -2004,7 +2011,7 @@ function X.defend(me, kind, windup, active, name)
         X.blockFor(math.max(0, left) + active + 0.05, name, "เช็คเตะต่ำ", true)
         return
     end
-    local dirs = SLIP_FOR[kind]
+    local dirs = X.SLIP_FOR[kind]
     local wantSlip = cb.defMode ~= DEF_BLOCK and dirs ~= nil and cb.api.slip ~= nil
         and left >= cb.slipMinWindup
     -- โหมดอัจฉริยะ: หมัดตรงตอนสตามินาน้อย กันถูกกว่าหลบ / เตะกับเข่าหลบเสมอถ้าทัน (กันเตะเสียสตามินาเยอะ)
@@ -2064,9 +2071,19 @@ local function onIncomingMove(attacker, moveName, aimPos, part)
     end
     -- ศัตรูออกหมัด = การ์ดเปิด → เตะก้านคอสวน (หมัดที่สองของ 1-2 สวนแทบทุกครั้ง เพราะเขาทุ่มตัวมาแล้ว)
     local punch = kind == "straight" or kind == "hook" or kind == "overhand" or kind == "uppercut"
+    -- ทายท่าต่อไป: จำลำดับท่าที่คนนี้ชอบต่อกัน (เช่น Jab → Cross)
+    local opp = attacker.Name
+    local le = AF.lastEnemy
+    if le and le.attacker == attacker and now - le.t < 1.2 then X.recordTrans(opp, le.name, key) end
+    AF.lastEnemy = { attacker = attacker, name = key, t = now }
+    local pn, pp = X.predict(opp, key)
+    AF.pred = pn and { name = pn, p = pp, t = now, kind = X.kind(C and C.Moves[pn], pn) } or nil
+    local pk = AF.pred and pp >= 0.45 and AF.pred.kind or nil
+    local predPunch = pk == "straight" or pk == "hook" or pk == "overhand" or pk == "uppercut"
     if punch then
         local lp = AF.lastPunch
-        local second = lp ~= nil and lp.attacker == attacker and now - lp.t < 0.75
+        -- หมัดที่ 2 จริง หรือ AI ทายว่าหมัดถัดไปกำลังจะมา → สวนก้านคอแบบหมัดที่ 2
+        local second = (lp ~= nil and lp.attacker == attacker and now - lp.t < 0.75) or predPunch
         AF.lastPunch = { attacker = attacker, t = now }
         if cb.snapOn and cb.strikeOn and math.random() < (second and cb.snapCombo or cb.snapFirst)
             and X.snapKick and X.snapKick(attacker, (second and "สวนหมัดที่ 2 " or "สวน ") .. key, second) then
@@ -2090,7 +2107,7 @@ local function onIncomingMove(attacker, moveName, aimPos, part)
     if not threat then cb.status = "ไม่กัน (ตีไม่ถึง → รอสวน): " .. why return end
     if cb.busy then cb.status = "โดน " .. key .. " ระหว่างออกท่า" return end -- ตัวเกมปล่อยการ์ดตอนเราออกท่า
     -- จับขาเตะ (Grapple.CatchWindow 0.75 / CatchReach): เตะเตะกลาง/ต่ำ/ถีบ ที่ไม่ใช่ Signature → กันแล้วกด Grab ตอนขาถึง
-    if cb.catchOn and M and not M.Signature and (kind == "kick_body" or kind == "kick_low" or kind == "teep")
+    if cb.catchOn and M and not M.Signature and (kind == "kick_body" or kind == "kick_low" or kind == "teep") and not X.bodyHurt(me)
         and os.clock() - AF.lastCatch > 1.5 and X.tryCatch(C, windup, active, key) then return end
     X.defend(me, kind, windup, active, key)
 end
@@ -2114,6 +2131,7 @@ local function onHitFx(...)
         out.done = true
         AF.missStreak = 0
         AF.landed += 1
+        X.shotHit(out)
         return
     end
     -- ท่าของศัตรูโดนเรา: เรียนรู้เวลาจริง Move → โดน (ใช้กับท่าที่ CombatConfig ไม่มีข้อมูล)
@@ -2563,6 +2581,7 @@ function X.choose(rows, prefer, fast, sf)
         local cost = math.max(r.M.Stamina or 10, 1)
         if r.M.FreeRepeats then cost = cost * 0.6 end -- Jab: FreeRepeats = 2
         local w = (r.M.Damage or r.M.KO or 0.5) / cost
+        w = w * X.learnFactor(r.name, AF.curOpp) -- ท่าที่เข้าบ่อยกับคนนี้ได้น้ำหนักเพิ่ม
         if r.M.Signature then w = w * 1.5 end
         if sf and sf < 0.5 then w = w / cost end -- สตามินาน้อย: เน้นท่าประหยัด
         ws[i] = w
@@ -2719,12 +2738,20 @@ function X.scanTarget(tgt)
     return g
 end
 
+-- แผนลำตัวก่อน: StaminaMax ของเป้ายังสูง → ตีลำตัวให้เพดานสตามินาลด / ต่ำแล้ว → หาหัว
+function X.bodyPhase(tgt)
+    local mx = tgt:GetAttribute("StaminaMax")
+    local full = (AF.data and AF.data.MaxStamina) or 100
+    if type(mx) ~= "number" then return "mixed" end
+    return mx / full > cb.bodyUntil and "body" or "head"
+end
+
 function X.execute(C, pick, tgt, part, root)
     local aim, height = part, nil
     local g = cb.readGuard and X.scanTarget(tgt) or nil
     if pick.kind == "kick" and not pick.sig then
         -- เตะ Round: ไม่กดตัวปรับ = หัว · BodyShot ค้าง = ลำตัว · KickLegs ค้าง = ขา
-        local ts = X.stamFrac(tgt)
+        local ts = X.stamAbs(tgt)
         local wH, wB = cb.highKick, cb.bodyKick
         if pick.forceH then wH, wB = pick.forceH == "high" and 1 or 0, pick.forceH == "body" and 1 or 0 end
         local wL = math.max(0, 1 - wH - wB)
@@ -2740,6 +2767,11 @@ function X.execute(C, pick, tgt, part, root)
                 if lowest == g.head then wH += 0.4 elseif lowest == g.body then wB += 0.4 else wL += 0.4 end
             end
         end
+        if cb.bodyPlan and not pick.forceH then
+            local ph = X.bodyPhase(tgt)
+            if ph == "body" and not (g and (g.rocked or g.broken)) then wB, wH = wB + 0.6, wH * 0.5
+            elseif ph == "head" then wH = wH + 0.6 end
+        end
         if pick.forceH then wL = pick.forceH == "low" and 1 or 0 end
         local x = math.random() * (wH + wB + wL)
         height = pick.forceH or (x < wH and "high" or x < wH + wB and "body" or "low")
@@ -2750,6 +2782,11 @@ function X.execute(C, pick, tgt, part, root)
             if g.broken or g.rocked or (g.blocking and g.low) then pB = 0
             elseif g.blocking then pB = math.max(pB, 0.7) end
             if g.body < g.head - 0.15 then pB = math.min(1, pB + 0.25) end
+        end
+        if cb.bodyPlan then
+            local ph = X.bodyPhase(tgt)
+            if ph == "body" and not (g and (g.rocked or g.broken or (g.blocking and g.low))) then pB = math.max(pB, 0.5)
+            elseif ph == "head" then pB = math.min(pB, 0.15) end
         end
         if math.random() < pB then height = "body" end
         if pick.forceH then height = pick.forceH ~= "high" and pick.forceH or nil end
@@ -2783,7 +2820,7 @@ function X.bestKick(rows, fast)
         if r.ok and r.kind == "kick" and not r.sig and r.how then
             if not best then best = r
             elseif fast and (r.M.Windup or 0.3) < (best.M.Windup or 0.3) then best = r
-            elseif not fast and (r.M.KO or 0) > (best.M.KO or 0) then best = r end
+            elseif not fast and (r.M.KO or 0) * X.learnFactor(r.name, AF.curOpp) > (best.M.KO or 0) * X.learnFactor(best.name, AF.curOpp) then best = r end
         end
     end
     return best
@@ -2797,6 +2834,7 @@ function X.snapKick(attacker, why, fast)
     if not (C and root and me) then return false end
     local part = attacker:FindFirstChild("Head") or attacker:FindFirstChild("HumanoidRootPart")
     if not (part and part:IsA("BasePart")) then return false end
+    AF.curOpp = attacker.Name
     local _, _, rows = planAttack(C, me, attacker, part)
     local k = X.bestKick(rows, fast)
     if not k then return false end
@@ -2811,7 +2849,7 @@ function X.snapKick(attacker, why, fast)
         AF.readyAt = os.clock() + (M.Windup or 0.2) + (M.Active or 0.2) + (M.Recover or 0.3)
         AF.nextAt = AF.readyAt + cb.interval
         AF.last = k.name
-        AF.out = { tgt = attacker, t = os.clock() }
+        X.shot(attacker, k.name, nil)
         cb.status = (ok and res) and ("แตะก้านคอ %s ← %s"):format(k.name, why) or ("สวนไม่สำเร็จ: " .. tostring(res))
         AF.lastDef = "แตะก้านคอ ← " .. why
     end)
@@ -2819,7 +2857,7 @@ function X.snapKick(attacker, why, fast)
 end
 
 -- คอมโบ (h = บังคับระดับ: high = ก้านคอ/หัว, body = ลำตัว, low = ขา)
-local COMBOS = {
+X.COMBOS = {
     { { n = "Jab" }, { n = "Cross" } },
     { { n = "Jab" }, { n = "Cross" }, { n = "LeftSwing" } },
     { { n = "Jab" }, { n = "Cross" }, { n = "LeadRound", h = "high" } },
@@ -2840,7 +2878,7 @@ end
 function X.startCombo(rows, me)
     local stam = me:GetAttribute("Stamina")
     local cand, ws, total = {}, {}, 0
-    for _, c in ipairs(COMBOS) do
+    for _, c in ipairs(X.COMBOS) do
         local first = X.rowByName(rows, c[1].n)
         local okAll, cost, kicks = first ~= nil and first.ok, 0, 0
         for _, st in ipairs(c) do
@@ -2850,7 +2888,11 @@ function X.startCombo(rows, me)
             if r.kind == "kick" then kicks += 1 end
         end
         if okAll and (cb.stamLock or type(stam) ~= "number" or stam - cost >= 10) then
-            local w = kicks > 0 and (0.4 + cb.kickShare + cb.highKick) or 1
+            local key = {}
+            for _, st in ipairs(c) do key[#key + 1] = st.n .. (st.h and ("/" .. st.h) or "") end
+            key = table.concat(key, " > ")
+            local w = (kicks > 0 and (0.4 + cb.kickShare + cb.highKick) or 1) * X.comboFactor(key, #c)
+            c.key = key
             cand[#cand + 1], ws[#ws + 1] = c, w
             total += w
         end
@@ -2862,6 +2904,13 @@ function X.startCombo(rows, me)
     for i = 2, #pickC do AF.combo[#AF.combo + 1] = pickC[i] end
     if #AF.combo == 0 then AF.combo = nil end
     AF.comboUntil = os.clock() + 2.5
+    AF.comboKey = pickC.key
+    if cb.learnOn and pickC.key then
+        local e = AF.mem.combos[pickC.key] or { n = 0, h = 0 }
+        e.n += 1
+        AF.mem.combos[pickC.key] = e
+        AF.memDirty = true
+    end
     local r = X.rowByName(rows, pickC[1].n)
     r.forceH = pickC[1].h
     return r
@@ -2893,7 +2942,7 @@ function X.grabReason(tgt, dist, ctr, counterNow)
     if dist > range then return nil end
     local g = X.scanTarget(tgt)
     local isRocked = g.rocked
-    local ts = X.stamFrac(tgt)
+    local ts = X.stamAbs(tgt)
     if AF.clinching then -- อยู่ในคลินช์: ทุ่มด้วย ClinchShot เมื่อเป้าอ่อนแรง
         if isRocked or (ts and ts < 0.45) then return "Takedown", "คลินช์ → ClinchShot" end
         return nil
@@ -2914,7 +2963,7 @@ function X.grabReason(tgt, dist, ctr, counterNow)
 end
 
 -- ทิศเค้าเตอร์ที่เหมาะกับวิธีที่เราหลบ/กัน
-local COUNTER_PREFER = {
+X.COUNTER_PREFER = {
     Duck = { uppercut = true, hook = true },
     Left = { hook = true, straight = true },
     Right = { hook = true, straight = true },
@@ -2971,6 +3020,7 @@ local function fightStep()
         AF.report = cb.status
         return
     end
+    AF.curOpp = tgt.Name
     local part = tgt:FindFirstChild(cb.partName) or tgt:FindFirstChild("HumanoidRootPart")
     if not (part and part:IsA("BasePart") and validVec(part.Position)) then cb.status = "ไม่พบ " .. cb.partName .. " บนเป้า" X.setMove(nil) return end
 
@@ -2997,6 +3047,7 @@ local function fightStep()
     local gs = X.scanTarget(tgt)
     local head = ("เป้า %s | ห่างราก %.1f | ย่าน: %s | สตามินา %s | เป้า: %s หัว%.0f ตัว%.0f ขา%.0f%s"):format(tgt.Name, rootDist, band,
         sf and ("%.0f%%"):format(sf * 100) or "?", gs.guardTxt, gs.head * 100, gs.body * 100, gs.legs * 100, gs.rocked and " มึน" or "")
+    head = head .. " | แผน: " .. (cb.bodyPlan and (X.bodyPhase(tgt) == "body" and "ลำตัวก่อน" or "หาหัว") or "-")
     AF.report = head .. "\n" .. rowsText(rows)
 
     -- จังหวะเค้าเตอร์ / ท่าของเป้าที่กำลังมา
@@ -3023,7 +3074,7 @@ local function fightStep()
     if counterNow then
         local punchy = ctr.kind == "straight" or ctr.kind == "hook" or ctr.kind == "overhand" or ctr.kind == "uppercut"
         if punchy and math.random() < cb.counterKick then cp = X.bestKick(rows, false) end -- หลบหมัดแล้วสวนก้านคอ
-        cp = cp or X.choose(rows, COUNTER_PREFER[AF.counterBias or "Block"], true, sf)
+        cp = cp or X.choose(rows, X.COUNTER_PREFER[AF.counterBias or "Block"], true, sf)
         if cp and cp.kind == "kick" and not cp.sig then cp.forceH = "high" end
     end
     counterNow = cp ~= nil
@@ -3105,8 +3156,7 @@ local function fightStep()
     if counterNow then AF.counter = nil end
     local M = pick.M
     AF.last = pick.name
-    if AF.out and not AF.out.done and AF.out.tgt == tgt then AF.missStreak += 1 end
-    AF.out = { tgt = tgt, t = os.clock() }
+    X.shot(tgt, pick.name, (band == "คอมโบ" or band == "เริ่มคอมโบ") and AF.comboKey or nil)
     cb.busy = true
     local ok, res, why, height = pcall(X.execute, C, pick, tgt, part, root)
     cb.busy = false
@@ -3142,6 +3192,450 @@ task.spawn(function()
         task.wait(0.05)
     end
 end)
+
+-- ===== v10 (1): ความจำ AI — นับว่าท่า/คอมโบไหนเข้าจริง แยกตามคู่ต่อสู้ + ลำดับท่าที่ศัตรูชอบต่อกัน บันทึกลงไฟล์ =====
+X.HttpService = game:GetService("X.HttpService")
+AF.mem = { moves = {}, opp = {}, combos = {}, trans = {}, walk = nil }
+AF.memDirty = false
+
+function X.memPath()
+    local m = probeFs()
+    if m == "none" then return nil end
+    return m == "folder" and (FOLDER .. "/AI_Learn.json") or "TripleX_AI_Learn.json"
+end
+
+function X.memLoad()
+    local p = X.memPath()
+    if not p or typeof(readfile) ~= "function" then return end
+    local ok, txt = pcall(readfile, p)
+    if not ok or type(txt) ~= "string" or #txt < 2 then return end
+    local ok2, t = pcall(function() return X.HttpService:JSONDecode(txt) end)
+    if not (ok2 and type(t) == "table") then return end
+    for _, k in ipairs({ "moves", "opp", "combos", "trans" }) do
+        if type(t[k]) == "table" then AF.mem[k] = t[k] end
+    end
+    if type(t.walk) == "string" and table.find(MV.order, t.walk) then
+        AF.mem.walk = t.walk
+        MV.works, MV.cur = t.walk, t.walk
+        MV.idx = table.find(MV.order, t.walk) or 1
+    end
+end
+
+function X.memSave(force)
+    if not (AF.memDirty or force) then return end
+    local p = X.memPath()
+    if not p then return end
+    AF.mem.walk = MV.works or AF.mem.walk
+    local ok, txt = pcall(function() return X.HttpService:JSONEncode(AF.mem) end)
+    if ok and pcall(writefile, p, txt) then AF.memDirty = false end
+end
+
+function X.bump(t, k, field)
+    local e = t[k]
+    if not e then e = { n = 0, h = 0 } t[k] = e end
+    e[field] += 1
+end
+
+-- เรียกตอนเราออกท่า (nameจริงของท่า, comboKey ถ้าอยู่ในคอมโบ)
+function X.shot(tgt, name, comboKey)
+    local prev = AF.out
+    if prev and not prev.done and prev.tgt == tgt then AF.missStreak += 1 end
+    local opp = tgt.Name
+    AF.out = { tgt = tgt, t = os.clock(), name = name, combo = comboKey, opp = opp }
+    if not cb.learnOn then return end
+    X.bump(AF.mem.moves, name, "n")
+    AF.mem.opp[opp] = AF.mem.opp[opp] or {}
+    X.bump(AF.mem.opp[opp], name, "n")
+    AF.memDirty = true
+end
+
+-- เรียกตอน HitFx ยืนยันว่าท่าเราเข้า
+function X.shotHit(out)
+    if not (cb.learnOn and out and out.name) then return end
+    X.bump(AF.mem.moves, out.name, "h")
+    AF.mem.opp[out.opp] = AF.mem.opp[out.opp] or {}
+    X.bump(AF.mem.opp[out.opp], out.name, "h")
+    if out.combo then X.bump(AF.mem.combos, out.combo, "h") end
+    AF.memDirty = true
+end
+
+-- ตัวคูณจากอัตราเข้า (ต้องเห็นอย่างน้อย 5 ครั้ง) ใช้ข้อมูลคู่ต่อสู้คนนี้ก่อน แล้วค่อยรวมทุกคน
+function X.learnFactor(name, opp)
+    if not cb.learnOn then return 1 end
+    local e = opp and AF.mem.opp[opp] and AF.mem.opp[opp][name]
+    if not (e and e.n >= 5) then e = AF.mem.moves[name] end
+    if not (e and e.n >= 5) then return 1 end
+    return math.clamp(((e.h + 1) / (e.n + 2)) / 0.45, 0.35, 2.2)
+end
+
+function X.comboFactor(key, len)
+    if not cb.learnOn then return 1 end
+    local e = AF.mem.combos[key]
+    if not (e and e.n >= 3) then return 1 end
+    return math.clamp(((e.h + 1) / (e.n * len + 2)) / 0.4, 0.35, 2.2)
+end
+
+-- ลำดับท่าของศัตรู: trans[คู่ต่อสู้][ท่าก่อน][ท่าถัดไป] = จำนวนครั้ง
+function X.recordTrans(opp, prev, nxt)
+    if not cb.learnOn then return end
+    local T = AF.mem.trans[opp]
+    if not T then T = {} AF.mem.trans[opp] = T end
+    local row = T[prev]
+    if not row then row = {} T[prev] = row end
+    row[nxt] = (row[nxt] or 0) + 1
+    AF.memDirty = true
+end
+
+function X.predict(opp, name)
+    local T = AF.mem.trans[opp]
+    local row = T and T[name]
+    if not row then return nil end
+    local tot, best, bn = 0, nil, nil
+    for k, c in pairs(row) do
+        tot += c
+        if not bn or c > bn then best, bn = k, c end
+    end
+    if tot < 3 then return nil end
+    return best, bn / tot, tot
+end
+
+function X.bodyHurt(me)
+    local b, cap = me:GetAttribute("Body"), me:GetAttribute("BodyCap")
+    return type(cap) == "number" and cap < 85 or (type(b) == "number" and b < 80)
+end
+
+-- สตามินาเป้าเทียบ MaxStamina ของเกม (100) ไม่ใช่ StaminaMax ที่ลดลงเมื่อโดนลำตัว (dump: 0/8.9)
+function X.stamAbs(model)
+    local s = model:GetAttribute("Stamina")
+    if type(s) ~= "number" then return nil end
+    return math.clamp(s / ((AF.data and AF.data.MaxStamina) or 100), 0, 1)
+end
+
+X.memLoad()
+task.spawn(function()
+    while alive and not window._destroyed do
+        task.wait(15)
+        pcall(X.memSave)
+    end
+end)
+cleanups[#cleanups + 1] = function() pcall(X.memSave, true) end
+
+function X.memText()
+    local L = { "=== อัตราเข้าของท่าเรา (รวมทุกคู่ต่อสู้)" }
+    for _, k in ipairs(sortedKeys(AF.mem.moves)) do
+        local e = AF.mem.moves[k]
+        L[#L + 1] = ("  %-16s ออก %d เข้า %d (%.0f%%) ตัวคูณ %.2f"):format(k, e.n, e.h, e.n > 0 and e.h / e.n * 100 or 0, X.learnFactor(k))
+    end
+    L[#L + 1] = "=== คอมโบ (รอบที่เปิด / หมัดที่เข้ารวม)"
+    for _, k in ipairs(sortedKeys(AF.mem.combos)) do
+        local e = AF.mem.combos[k]
+        L[#L + 1] = ("  %-40s เปิด %d เข้า %d"):format(k, e.n, e.h)
+    end
+    L[#L + 1] = "=== ท่าถัดไปที่ศัตรูชอบออก (ทาย)"
+    for _, opp in ipairs(sortedKeys(AF.mem.trans)) do
+        for _, prev in ipairs(sortedKeys(AF.mem.trans[opp])) do
+            local nx, p, tot = X.predict(opp, prev)
+            if nx then L[#L + 1] = ("  %s: %s → %s %.0f%% (%d ครั้ง)"):format(opp, prev, nx, p * 100, tot) end
+        end
+    end
+    return table.concat(L, "\n")
+end
+
+-- ===== v10 (6-8): ดั้มคลินช์ / พื้น / จับขา ครบทุกค่า + ตัวบันทึกสถานะระหว่างสู้ =====
+X.GRAPPLE_WORDS = { "ground", "guard", "grapple", "clinch", "lift", "slam", "hook", "back", "catch", "sweep", "single", "drive",
+    "escape", "turtle", "mount", "takedown", "shot", "sprawl", "sub", "choke", "scramble", "getup", "down", "knock", "rock", "pin", "top", "pound", "elbow" }
+
+function X.matchesWords(name)
+    local l = tostring(name):lower()
+    for _, w in ipairs(X.GRAPPLE_WORDS) do if l:find(w, 1, true) then return true end end
+    return false
+end
+
+-- ไล่ตารางแบบไม่จำกัดจำนวน key (dumpValue เดิมตัดที่ 80)
+function X.walkAll(v, ind, depth, maxDepth, out, seen, label)
+    if type(v) ~= "table" then
+        out[#out + 1] = ind .. label .. scalar(v)
+        return
+    end
+    if seen[v] then out[#out + 1] = ind .. label .. "<cycle>" return end
+    if depth >= maxDepth then out[#out + 1] = ind .. label .. "{ ... " .. #sortedKeys(v) .. " keys }" return end
+    seen[v] = true
+    out[#out + 1] = ind .. label .. "{"
+    for _, k in ipairs(sortedKeys(v)) do X.walkAll(v[k], ind .. "  ", depth + 1, maxDepth, out, seen, keyStr(k) .. " = ") end
+    out[#out + 1] = ind .. "}"
+    seen[v] = nil
+end
+
+function X.fnConsts(f)
+    local gcon = (debug and debug.getconstants) or envFn("getconstants")
+    if not gcon then return "(ไม่มี getconstants)" end
+    local ok, cs = pcall(gcon, f)
+    if not (ok and type(cs) == "table") then return "(อ่าน constant ไม่ได้)" end
+    local t = {}
+    for _, c in pairs(cs) do
+        if (type(c) == "string" or type(c) == "number") and #t < 90 then t[#t + 1] = tostring(c) end
+    end
+    return table.concat(t, " ")
+end
+
+function X.grappleModule()
+    local f = ReplicatedStorage:FindFirstChild("Combat")
+    local m = f and f:FindFirstChild("Grapple")
+    if not (m and m:IsA("ModuleScript")) then return nil end
+    local ok, G = pcall(require, m)
+    return ok and type(G) == "table" and G or nil
+end
+
+-- สถานะการจับตอนนี้จาก Combat.Grapple (ฟังก์ชันอ่านอย่างเดียวที่สคริปต์ใช้อยู่แล้ว)
+function X.grappleState(me, tgt)
+    local G = X.grappleModule()
+    if not G then return "Combat.Grapple อ่านไม่ได้" end
+    local parts = {}
+    local function q(fname, ...)
+        if type(G[fname]) ~= "function" then return end
+        local r = table.pack(pcall(G[fname], ...))
+        if not r[1] then return end
+        local vals = {}
+        for i = 2, r.n do vals[#vals + 1] = typeof(r[i]) == "Instance" and r[i].Name or scalar(r[i]) end
+        parts[#parts + 1] = fname .. "=" .. table.concat(vals, ",")
+    end
+    q("holding", me) q("heldBy", me) q("lifting", me) q("takedown", me)
+    if tgt then q("holding", tgt) q("heldBy", tgt) end
+    local held = type(G.holding) == "function" and select(2, pcall(G.holding, me)) or nil
+    if held then q("raised", me, held) q("drop", me) end
+    return table.concat(parts, " | ")
+end
+
+function X.dumpGrapple()
+    local L = { "# TripleX Grapple/Ground/Catch Dump  " .. os.date("%Y-%m-%d %H:%M:%S") }
+    local function add(s) L[#L + 1] = s end
+    local C = loadGameData()
+    if C then
+        add("\n=== CombatConfig: ชื่อ key ทั้งหมด (ชนิด)")
+        local ks = {}
+        for _, k in ipairs(sortedKeys(C)) do ks[#ks + 1] = tostring(k) .. "(" .. type(C[k]) .. ")" end
+        add(table.concat(ks, " "))
+        add("\n=== CombatConfig: ค่าที่เกี่ยวกับ คลินช์/พื้น/จับขา/ยก/ทุ่ม/ล้ม (ครบทุก key)")
+        for _, k in ipairs(sortedKeys(C)) do
+            if X.matchesWords(k) and type(C[k]) ~= "function" then X.walkAll(C[k], "", 0, 5, L, {}, tostring(k) .. " = ") end
+        end
+        add("\n=== CombatConfig: ฟังก์ชันที่เกี่ยวข้อง (constants)")
+        for _, k in ipairs(sortedKeys(C)) do
+            if type(C[k]) == "function" then add(tostring(k) .. "() | " .. X.fnConsts(C[k])) end
+        end
+    end
+    local G = X.grappleModule()
+    add("\n=== Combat.Grapple (ทุก key)")
+    if G then
+        for _, k in ipairs(sortedKeys(G)) do
+            local v = G[k]
+            if type(v) == "function" then
+                local nparams = "?"
+                pcall(function() nparams = tostring(debug.info(v, "a")) end)
+                add(("%s(%s) | %s"):format(tostring(k), nparams, X.fnConsts(v)))
+            else
+                X.walkAll(v, "", 0, 3, L, {}, tostring(k) .. " = ")
+            end
+        end
+    else
+        add("อ่านไม่ได้")
+    end
+    local cf = ReplicatedStorage:FindFirstChild("Combat")
+    if cf then
+        add("\n=== ReplicatedStorage.Combat: ลูกทั้งหมด")
+        local names = {}
+        for _, c in ipairs(cf:GetChildren()) do names[#names + 1] = c.Name .. "[" .. c.ClassName .. "]" end
+        table.sort(names)
+        add(table.concat(names, " "))
+        add("\n=== โมดูล Combat ที่ชื่อเกี่ยวกับพื้น/คลินช์ (key + ชนิด + constants ของฟังก์ชัน)")
+        for _, c in ipairs(cf:GetChildren()) do
+            if c:IsA("ModuleScript") and c.Name ~= "Grapple" and c.Name ~= "CombatConfig" and X.matchesWords(c.Name) then
+                local ok, Mm = pcall(require, c)
+                add("--- " .. c.Name)
+                if ok and type(Mm) == "table" then
+                    for _, k in ipairs(sortedKeys(Mm)) do
+                        local v = Mm[k]
+                        if type(v) == "function" then add("  " .. tostring(k) .. "() | " .. X.fnConsts(v))
+                        else X.walkAll(v, "  ", 0, 2, L, {}, tostring(k) .. " = ") end
+                    end
+                else
+                    add("  require ไม่ได้: " .. tostring(Mm))
+                end
+            end
+        end
+        local rf = cf:FindFirstChild("Remotes")
+        if rf then
+            add("\n=== Combat.Remotes")
+            local rs = {}
+            for _, c in ipairs(rf:GetChildren()) do rs[#rs + 1] = c.Name .. "[" .. c.ClassName .. "]" end
+            table.sort(rs)
+            add(table.concat(rs, " "))
+        end
+    end
+    local ps = player:FindFirstChild("PlayerScripts")
+    if ps then
+        add("\n=== PlayerScripts")
+        local ns = {}
+        for _, c in ipairs(ps:GetChildren()) do ns[#ns + 1] = c.Name .. "[" .. c.ClassName .. "]" end
+        table.sort(ns)
+        add(table.concat(ns, " "))
+    end
+    -- โค้ดฝั่ง client ที่จัดการคลินช์/พื้น: ฟังก์ชันใน getgc ที่มี constant ของรีโมต Grapple
+    local gg = envFn("getgc")
+    local gcon = (debug and debug.getconstants) or envFn("getconstants")
+    if gg and gcon then
+        add("\n=== โค้ด client ที่ส่ง Grapple/GetUp (getgc → constants)")
+        local okg, list = pcall(gg, false)
+        local n = 0
+        if okg and type(list) == "table" then
+            for _, f in ipairs(list) do
+                if n >= 40 then break end
+                if type(f) == "function" then
+                    local okc, cs = pcall(gcon, f)
+                    if okc and type(cs) == "table" then
+                        local hit = false
+                        for _, c in pairs(cs) do
+                            if c == "Grapple" or c == "GetUp" or c == "lift" or c == "slam" or c == "hooks" or c == "backtake" or c == "ground" or c == "single" or c == "drive" then hit = true break end
+                        end
+                        if hit then
+                            local src = "?"
+                            pcall(function() src = tostring(debug.info(f, "s")) .. ":" .. tostring(debug.info(f, "l")) .. " " .. tostring(debug.info(f, "n")) end)
+                            if src:find("Players%.") or src:find("ReplicatedStorage") or src:find("StarterPlayer") then -- ตัดโค้ดของสคริปต์เราเอง
+                                n += 1
+                                add(src .. " | " .. X.fnConsts(f))
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if n == 0 then add("(ไม่เจอ)") end
+    end
+    local root, me = myRoot()
+    local tgt = root and nearestTarget(root, 30)
+    add("\n=== สถานะตอนนี้")
+    add("ตัวเรา FightState=" .. tostring(me and fightState(me)) .. " | เป้า " .. tostring(tgt and tgt.Name) .. " FightState=" .. tostring(tgt and fightState(tgt)))
+    if me then add(X.grappleState(me, tgt)) end
+    local t = IN.touch()
+    if t then add("TouchInput.spots = " .. sline(t.spots, 3, {})) end
+    if #X.R.buf > 0 then
+        add("\n=== บันทึกสถานะล่าสุด (" .. #X.R.buf .. " บรรทัด)")
+        for _, l in ipairs(X.R.buf) do add(l) end
+    end
+    return writeOut("Grapple_Dump.txt", table.concat(L, "\n"))
+end
+
+-- ตัวบันทึกระหว่างสู้: FightState / Attribute ที่เปลี่ยน / สถานะการจับ / มินิเกม (TouchInput.spots) / ข้อความบนจอ / รีโมตขาเข้า
+X.R = { on = false, buf = {}, conns = {}, prevAttr = {}, prevGrab = "", prevSpots = "", prevStatus = "", seenText = {}, t0 = 0, wasSpy = false }
+X.NOISY_ATTR = { DamageLook = true, FaceShape = true }
+
+function X.recLog(s)
+    local R = X.R
+    if #R.buf >= 4000 then table.remove(R.buf, 1) end
+    R.buf[#R.buf + 1] = ("%6.2f %s"):format(os.clock() - R.t0, s)
+end
+
+function X.diffAttrs(tag, model)
+    local R = X.R
+    local ok, a = pcall(function() return model:GetAttributes() end)
+    if not ok then return end
+    local prev = R.prevAttr[model] or {}
+    for k, v in pairs(a) do
+        if not X.NOISY_ATTR[k] and prev[k] ~= v then
+            local pv = prev[k]
+            local small = type(v) == "number" and type(pv) == "number" and math.abs(v - pv) < 1 and k ~= "Rocked" and k ~= "Signature"
+            if not small then X.recLog(("%s.%s: %s → %s"):format(tag, k, scalar(pv), scalar(v))) prev[k] = v end
+            if prev[k] == nil then prev[k] = v end
+        end
+    end
+    for k in pairs(prev) do if a[k] == nil then X.recLog(("%s.%s ถูกลบ"):format(tag, k)) prev[k] = nil end end
+    R.prevAttr[model] = prev
+end
+
+function X.recStart()
+    local R = X.R
+    if R.on then return end
+    ensureCombat()
+    R.on, R.t0, R.buf, R.prevAttr, R.seenText = true, os.clock(), {}, {}, {}
+    local rf = ReplicatedStorage:FindFirstChild("Combat")
+    rf = rf and rf:FindFirstChild("Remotes")
+    if rf then
+        for _, r in ipairs(rf:GetChildren()) do
+            if r:IsA("RemoteEvent") or r:IsA("UnreliableRemoteEvent") then
+                R.conns[#R.conns + 1] = r.OnClientEvent:Connect(function(...)
+                    local a = table.pack(...)
+                    local t = {}
+                    for i = 1, math.min(a.n, 8) do t[#t + 1] = sline(a[i], 2, {}) end
+                    X.recLog("<- " .. r.Name .. "(" .. table.concat(t, ", ") .. ")")
+                end)
+            end
+        end
+    end
+    -- ขาออก: เปิด Remote Spy ชั่วคราว (ถ้า executor มี hookmetamethod)
+    R.wasSpy = spy.on
+    if hookAvailable then spy.on = true end
+    X.recLog("เริ่มบันทึก")
+    task.spawn(function()
+        local lastGui = 0
+        while R.on and alive do
+            pcall(function()
+                local root, me = myRoot()
+                local tgt = root and nearestTarget(root, 30)
+                if me then X.diffAttrs("เรา", me) end
+                if tgt then X.diffAttrs("เป้า(" .. tgt.Name .. ")", tgt) end
+                if me then
+                    local gs = X.grappleState(me, tgt)
+                    if gs ~= R.prevGrab then R.prevGrab = gs X.recLog("จับ: " .. gs) end
+                end
+                local t = IN.touch()
+                if t then
+                    local sp = sline(t.spots, 3, {})
+                    if sp ~= R.prevSpots then R.prevSpots = sp X.recLog("spots: " .. sp) end
+                end
+                if cb.status ~= R.prevStatus then R.prevStatus = cb.status X.recLog("AI: " .. tostring(cb.status)) end
+                -- ข้อความบนจอ (เช่น TAP LIFT IN THE GOLD / ON THE LEGS)
+                if os.clock() - lastGui > 0.5 then
+                    lastGui = os.clock()
+                    local pg = player:FindFirstChild("PlayerGui")
+                    if pg then
+                        for _, d in ipairs(pg:GetDescendants()) do
+                            if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible and d.Text ~= "" and #d.Text <= 80 then
+                                local txt = d.Text
+                                local caps = select(2, txt:gsub("%u", ""))
+                                if caps >= 6 and (not R.seenText[txt] or os.clock() - R.seenText[txt] > 3) then
+                                    R.seenText[txt] = os.clock()
+                                    X.recLog(("จอ: \"%s\" (%s)"):format(txt, d:GetFullName():gsub("^Players%.[^%.]+%.PlayerGui%.", "")))
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+            task.wait(0.2)
+        end
+    end)
+end
+
+function X.recStop()
+    local R = X.R
+    if not R.on then return false, "ยังไม่ได้เปิด" end
+    R.on = false
+    for _, c in ipairs(R.conns) do pcall(function() c:Disconnect() end) end
+    R.conns = {}
+    X.recLog("หยุดบันทึก")
+    local L = { "# TripleX GrappleLog  " .. os.date("%Y-%m-%d %H:%M:%S") }
+    for _, l in ipairs(R.buf) do L[#L + 1] = l end
+    if hookAvailable then
+        L[#L + 1] = "\n=== Remote Spy ช่วงที่บันทึก (ขาออก/ขาเข้าทั้งหมด 400 บรรทัดล่าสุด)"
+        L[#L + 1] = spyText(400)
+    else
+        L[#L + 1] = "\n(executor ไม่มี hookmetamethod: ไม่มีรีโมตขาออก)"
+    end
+    spy.on = R.wasSpy
+    return writeOut("GrappleLog.txt", table.concat(L, "\n"))
+end
+cleanups[#cleanups + 1] = function() if X.R.on then pcall(X.recStop) end end
+
 
 -- ----- ดั้มความรู้ของ AI (ท่าทั้งหมด / ปุ่ม / สตามินา / ท่าที่ยังไม่รู้จัก / วิธีเดิน) -----
 function X.dumpAI()
@@ -3248,6 +3742,7 @@ function X.dumpAI()
         add("TouchInput: " .. table.concat(ks, " "))
     end
     add(("\nตีเข้า %d | ตีไม่เข้าติดกัน %d | ส่ง Move %d Strike %d Block %d input %d"):format(AF.landed, AF.missStreak, cb.sent.move, cb.sent.strike, cb.sent.block, cb.sent.input))
+    add("\n" .. X.memText())
     local ok, where = writeOut("AI_Knowledge.txt", table.concat(L, "\n"))
     return ok, where
 end
@@ -3289,7 +3784,8 @@ task.spawn(function()
         if hud.label and hud.gui and hud.gui.Enabled then
             pcall(function()
                 local th = AF.threat
-                local thTxt = th and os.clock() - th.t < 2 and ("%s [%s]"):format(th.name, th.kind) or "-"
+                local thTxt = (th and os.clock() - th.t < 2 and ("%s [%s]"):format(th.name, th.kind) or "-")
+                    .. (AF.pred and os.clock() - AF.pred.t < 2 and (" → คาดต่อ %s %.0f%%"):format(AF.pred.name, AF.pred.p * 100) or "")
                 hud.label.Text = ("Auto Fight  ตี:%s ป้องกัน:%s  เดิน:%s%s\n%s\nท่าเป้า: %s | ป้องกันล่าสุด: %s | เข้า %d พลาดติด %d%s\n---\n%s"):format(
                     cb.strikeOn and "เปิด" or "ปิด", cb.blockOn and "เปิด" or "ปิด", MV.cur, MV.works and ("(ได้:" .. MV.works .. ")") or "",
                     cb.status, thTxt, AF.lastDef, AF.landed, AF.missStreak, AF.resting and " | พัก" or "", AF.report)
@@ -3372,6 +3868,8 @@ local function buildFightControls(S)
     a:Toggle({ Id = "af-strike", Name = "เปิดออโต้ต่อสู้", Desc = "เดินหาเป้า เลือก ต่อย/เตะสูง/เตะต่ำ/เข่า ตามระยะ สวน/จับล็อกตามจังหวะ", Description = "เดินหาเป้า เลือก ต่อย/เตะสูง/เตะต่ำ/เข่า ตามระยะจริง ชิงตี/เค้าเตอร์/จับล็อกตามจังหวะ", Default = false, Callback = setStrike })
     a:Toggle({ Id = "af-block", Name = "ป้องกันอัตโนมัติ (อ่านท่าศัตรู)", Desc = "สแกนท่าที่เล็งมา แล้วหลบ/กันตามประเภทท่า", Description = "สแกนท่าที่เล็งมา (หมัดตรง/ฮุก/อัปเปอร์/เตะสูง/เตะต่ำ/เข่า/จับ) แล้วเลือกหลบทิศที่เหมาะหรือกัน ตามเวลาที่เหลือและสตามินา", Default = false, Callback = setBlock })
     a:Dropdown({ Id = "af-def", Name = "วิธีป้องกัน", Options = { DEF_SMART, DEF_SLIP, DEF_BLOCK }, Default = cb.defMode, Callback = function(c) cb.defMode = c end })
+    a:Toggle({ Id = "af-learn", Name = "เรียนรู้ท่าที่เข้า + ทายท่าต่อไปของศัตรู (บันทึกลงไฟล์)", Default = true, Callback = function(v) cb.learnOn = v == true end })
+    a:Toggle({ Id = "af-bodyplan", Name = "แผนตีลำตัวก่อน แล้วค่อยหาหัว", Default = true, Callback = function(v) cb.bodyPlan = v == true end })
     a:Toggle({ Id = "af-snap", Name = "ศัตรูออกหมัด → แตะก้านคอสวน", Default = true, Callback = function(v) cb.snapOn = v == true end })
     a:Toggle({ Id = "af-counter", Name = "เค้าเตอร์ช่วงศัตรูดึงท่ากลับ", Default = true, Callback = function(v) cb.counterOn = v == true end })
     a:Toggle({ Id = "af-beat", Name = "ชิงตีก่อนถ้าท่าเราเร็วกว่า", Default = true, Callback = function(v) cb.beatOn = v == true end })
@@ -3400,6 +3898,7 @@ local function buildFightControls(S)
 
     local b = S("ปรับค่า AI (uncalibrated)", "Right")
     b:Slider({ Id = "af-push", Name = "ความเร็ววิธีเดิน push (stud/s)", Min = 4, Max = 20, Step = 1, Default = 10, Callback = function(v) cb.pushSpeed = tonumber(v) or 10 end })
+    b:Slider({ Id = "af-bodyuntil", Name = "เปลี่ยนไปหาหัวเมื่อ StaminaMax เป้า ≤ (สัดส่วน)", Min = 0.1, Max = 1, Step = 0.05, Default = 0.55, Callback = function(v) cb.bodyUntil = tonumber(v) or 0.55 end })
     b:Slider({ Id = "af-snapfirst", Name = "แตะก้านคอสวนหมัดแรก (โอกาส)", Min = 0, Max = 1, Step = 0.05, Default = 0.35, Callback = function(v) cb.snapFirst = tonumber(v) or 0.35 end })
     b:Slider({ Id = "af-snapcombo", Name = "แตะก้านคอสวนหมัดที่ 2 ของ 1-2 (โอกาส)", Min = 0, Max = 1, Step = 0.05, Default = 0.85, Callback = function(v) cb.snapCombo = tonumber(v) or 0.85 end })
     b:Slider({ Id = "af-counterkick", Name = "หลบหมัดแล้วสวนด้วยก้านคอ (โอกาส)", Min = 0, Max = 1, Step = 0.05, Default = 0.6, Callback = function(v) cb.counterKick = tonumber(v) or 0.6 end })
@@ -3426,6 +3925,30 @@ local function buildFightControls(S)
         uiNotify(ok and "Success" or "Warning", "ดั้ม AI", ok and ("AI_Knowledge.txt → " .. tostring(where)) or tostring(where), 5)
     end })
     b:Button({ Name = "คัดลอกตารางระยะท่า ↔ เป้าใกล้สุด", Icon = "save", Callback = copyRange })
+    b:Button({ Name = "คัดลอกความจำ AI (อัตราเข้า/คอมโบ/ท่าที่ศัตรูชอบ)", Icon = "save", Callback = function()
+        local ok = copyText(X.memText())
+        uiNotify(ok and "Success" or "Info", "ความจำ AI", ok and "คัดลอกแล้ว" or "executor ไม่มี setclipboard", 4)
+    end })
+    b:Button({ Name = "ล้างความจำ AI", Icon = "rotate-ccw", Callback = function()
+        AF.mem = { moves = {}, opp = {}, combos = {}, trans = {}, walk = MV.works }
+        X.memSave(true)
+        uiNotify("Success", "ความจำ AI", "ล้างแล้ว", 3)
+    end })
+
+    local d = S("ดั้ม คลินช์ / พื้น / จับขา", "Right")
+    d:Button({ Name = "ดั้มค่า Grapple/พื้น/จับขา ครบทุก key → Grapple_Dump.txt", Icon = "save", Callback = function()
+        local ok, where = X.dumpGrapple()
+        uiNotify(ok and "Success" or "Warning", "ดั้ม Grapple", tostring(where), 5)
+    end })
+    d:Toggle({ Id = "af-rec", Name = "บันทึกสถานะระหว่างสู้ (เปิดก่อนคลินช์/ล้ม/จับขา ปิดแล้วได้ GrappleLog.txt)", Default = false, Callback = function(v)
+        if v == true then
+            X.recStart()
+            uiNotify("Info", "บันทึก", "เริ่มบันทึกแล้ว เข้าคลินช์/ล้ม/จับขา แล้วปิดสวิตช์", 4)
+        else
+            local ok, where = X.recStop()
+            if ok ~= false or where ~= "ยังไม่ได้เปิด" then uiNotify(ok and "Success" or "Warning", "บันทึก", tostring(where), 5) end
+        end
+    end })
     b:Button({ Name = "คัดลอกรายชื่อข้อต่อ/ชิ้นส่วนตัวละคร (ดีบัก)", Icon = "save", Callback = IN.copyJoints })
 end
 
