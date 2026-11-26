@@ -1,6 +1,13 @@
 --[[
-    TripleX Hub | Ragdoll MMA (เกม "Combat" PlaceId 100580661895757) | Delta iOS  (v6)
+    TripleX Hub | Ragdoll MMA (เกม "Combat" PlaceId 100580661895757) | Delta iOS  (v7)
     UI = AstraUI ตัวเดียวกับ TripleX_29 / Hub Ragdoll MMA เดิม
+
+    v7: ปรับตาม AI_Knowledge.txt จริง
+        - เดิน: เกมไม่มี ControlModule → กด W/S ผ่าน TouchInput ของเกมเป็นวิธีแรก (MoveUp/MoveDown ใน CombatConfig.Keys)
+        - เตะ: หัว = ไม่กดตัวปรับ, ลำตัว = BodyShot ค้าง, ขา = KickLegs ค้าง · ต่อยลำตัวด้วย BodyShot
+        - ถีบ/โอเวอร์แฮนด์ = กดเตะ/สวิงค้าง (Hold), BackKnee = กดเตะหลังค้าง + S, เข่าใช้เฉพาะในคลินช์ (ClinchOnly), Sweep หลังจับขา
+        - Signature ที่ติดตั้ง (ปุ่ม R) ใช้ระยะ Step.Ideal · ช็อตจากท่ายืนใช้ Shot (ClinchShot ใช้ในคลินช์)
+        - ป้องกัน: หลบเป็นหลัก (Slip 4.5 สตามินา) กันเมื่อไม่ทัน/สตามินาไม่พอ ปล่อยการ์ดเร็ว (กันอยู่ regen เหลือ 35%) · จับขาเตะ (ทดลอง)
 
     v6: AI ต่อสู้
         - แก้ไม่เดินหาศัตรู: เดินได้ 4 วิธี (ControlModule / Humanoid:Move / MoveTo / กด W) สลับเองเมื่อตัวไม่ขยับ, รัศมีหาเป้า 18 → 40
@@ -1608,10 +1615,14 @@ cb = {
     approach = true, face = true, saveStamina = true, autoFightMode = true, autoLock = false, hud = true,
     -- v6: เตะ / ป้องกัน / เค้าเตอร์ / จับล็อก / สตามินา / การเดิน
     kickShare = 0.4,       -- โอกาสเลือกเตะเมื่อทั้งหมัดและเตะถึง
-    highKick = 0.5,        -- สัดส่วนเตะสูง (ที่เหลือเป็นเตะต่ำ)
+    highKick = 0.4,        -- สัดส่วนเตะสูง (ไม่กดตัวปรับ = เตะหัว)
+    bodyKick = 0.25,       -- สัดส่วนเตะลำตัว (กด BodyShot ค้าง) ที่เหลือ = เตะต่ำ (กด KickLegs ค้าง)
+    bodyPunch = 0.2,       -- โอกาสต่อยลำตัว (กด BodyShot ค้าง)
+    catchOn = true,        -- จับขาเตะ (กด Grab ตอนเตะลำตัว/ต่ำมาถึง) ทดลอง
+    sigOn = true,          -- ใช้ท่า Signature (ปุ่ม R) ที่ติดตั้งไว้
     defMode = DEF_SMART,
     slipLead = 0.08,       -- หลบก่อนท่าถึงกี่วินาที
-    slipMinWindup = 0.12,  -- ถ้าเหลือเวลาน้อยกว่านี้ ไม่ทันหลบ → กันแทน
+    slipMinWindup = 0.1,   -- ถ้าเหลือเวลาน้อยกว่านี้ ไม่ทันหลบ → กันแทน
     counterOn = true, beatOn = true,
     grabOn = true, grabEvery = 3.5, shoveOn = true, groundOn = false,
     restOn = true, restBelow = 0.22, restUntil = 0.5,
@@ -1624,7 +1635,7 @@ local AF = {
     data = nil, dataErr = nil, seen = {}, nextAt = 0, readyAt = 0, last = nil, report = "-", moveDir = nil, moveGoal = nil,
     fmSent = false, lastLock = 0, rows = {},
     threat = nil, counter = nil, counterBias = nil, learn = {}, pending = {}, out = nil, missStreak = 0, landed = 0,
-    resting = false, lastGrab = 0, lastShove = 0, lastGround = 0, mods = nil, catalog = nil, lastDef = "-",
+    resting = false, clinching = false, catching = false, sig = nil, sigAt = 0, lastCatch = 0, lastGrab = 0, lastShove = 0, lastGround = 0, mods = nil, catalog = nil, lastDef = "-",
 }
 -- ฟังก์ชันใหม่ของ v6 เก็บในตาราง X (กันชนขีดจำกัด local ของฟังก์ชัน)
 local X = {}
@@ -1765,17 +1776,22 @@ end
 
 -- ----- รู้จักทุกท่าในเกม: อ่านจาก CombatConfig.Moves ทั้งหมด แล้วจัดประเภทเอง -----
 -- ประเภท: straight (หมัดตรง) / hook (ฮุก/สวิง) / uppercut / kick / knee / grab / unknown
+-- (v7: ตาม AI_Knowledge.txt จริง — Path / Grab / Punch / Elbow / Zone ของแต่ละท่า)
 function X.kind(M, name)
     local ln = tostring(name or ""):lower()
-    local p = type(M) == "table" and M.Path or nil
-    if ln:find("clinch") or ln:find("shot") or ln:find("grab") or ln:find("takedown") then return "grab" end
-    if type(M) == "table" and M.Leg then
-        if p == "Knee" or ln:find("knee") then return "knee" end
+    local t = type(M) == "table" and M or {}
+    local p = t.Path
+    if t.Grab or p == "Grab" or ln:find("clinch") or ln:find("shot") or ln:find("takedown") or ln:find("double") then return "grab" end
+    if p == "Knee" or p == "FlyKnee" or ln:find("knee") then return "knee" end
+    if t.Punch or t.Elbow then return p == "Spin" and "spin" or "overhand" end -- Spinning backfist/elbow, Superman punch
+    if t.Leg then
+        if p == "Front" or p == "BackKick" or t.Zone == "Body" then return "teep" end -- ถีบ/เตะหลัง เข้าลำตัว
         return "kick"
     end
     if p == "Uppercut" or ln:find("upper") then return "uppercut" end
     if p == "Swing" or ln:find("swing") or ln:find("hook") then return "hook" end
-    if type(M) == "table" and M.Arm then return "straight" end
+    if p == "Overhand" or ln:find("overhand") then return "overhand" end
+    if t.Arm then return "straight" end
     if ln:find("knee") then return "knee" end
     if ln:find("kick") or ln:find("round") or ln:find("wheel") then return "kick" end
     if ln:find("jab") or ln:find("cross") or ln:find("punch") then return "straight" end
@@ -1787,7 +1803,7 @@ function X.catalog(C)
     local list = {}
     for name, M in pairs(C.Moves) do
         if type(name) == "string" and type(M) == "table" and (M.Arm or M.Leg) and X.kind(M, name) ~= "grab"
-            and not name:lower():find("ground") then -- ท่าบนพื้นไม่ใช้ตอนยืน
+            and not name:lower():find("ground") then -- ท่าบนพื้นไม่ใช้ตอนยืน (ClinchOnly/CatchOnly/Signature กรองตอนเลือกท่า)
             list[#list + 1] = name
         end
     end
@@ -1796,9 +1812,35 @@ function X.catalog(C)
     return list
 end
 
+function X.stateAllows(M, name)
+    if M.ClinchOnly then return AF.clinching end
+    if M.CatchOnly then return AF.catching end
+    if M.Signature then return cb.sigOn and AF.sig == name end
+    if AF.catching then return false end
+    return true
+end
+
+-- หาท่า Signature ที่ติดตั้ง: ไล่ Attribute ของผู้เล่น/ตัวละคร หาค่าที่ตรงกับชื่อท่า Signature=true
+function X.signature(C, me)
+    local now = os.clock()
+    if now - AF.sigAt < 5 then return AF.sig end
+    AF.sigAt, AF.sig = now, nil
+    local function scan(inst)
+        if typeof(inst) ~= "Instance" then return end
+        local ok, a = pcall(function() return inst:GetAttributes() end)
+        if not ok then return end
+        for _, v in pairs(a) do
+            if type(v) == "string" and type(C.Moves[v]) == "table" and C.Moves[v].Signature then AF.sig = v return end
+        end
+    end
+    scan(player)
+    if not AF.sig then scan(me) end
+    return AF.sig
+end
+
 function X.styleAllows(kind)
-    if cb.style == STYLE_ARMS then return kind == "straight" or kind == "hook" or kind == "uppercut" end
-    if cb.style == STYLE_LEGS then return kind == "kick" or kind == "knee" end
+    if cb.style == STYLE_ARMS then return kind == "straight" or kind == "hook" or kind == "uppercut" or kind == "overhand" end
+    if cb.style == STYLE_LEGS then return kind == "kick" or kind == "teep" or kind == "knee" end
     return true
 end
 
@@ -1906,8 +1948,13 @@ function fireBlock(down)
 end
 
 -- ----- ป้องกันอัจฉริยะ: เลือก หลบ (Slip ทิศที่เหมาะกับท่า) หรือ กัน ตามเวลาที่เหลือ + สตามินา -----
+-- จาก config: Slip.Stamina = 4.5 / Slip.Time = 0.55 แต่ตอนกัน StaminaRegenBlocking = 0.35 → หลบคุ้มกว่ากันเกือบทุกกรณี
 local SLIP_FOR = {
     straight = { "Left", "Right" }, -- หมัดตรง: หลบข้าง
+    overhand = { "Left", "Right" }, -- โอเวอร์แฮนด์/ซูเปอร์แมน: หลบข้าง
+    spin = { "Duck" },              -- หมุนแบ็คฟิสต์/ศอก: ก้ม
+    teep = { "Left", "Right" },     -- ถีบ/เตะเข้าลำตัว: หลบข้าง
+    kick_body = { "Left", "Right" },
     hook = { "Duck" },              -- ฮุก/สวิง: ก้มหลบ
     uppercut = { "Back" },          -- อัปเปอร์คัต: ถอย
     kick_high = { "Duck" },         -- เตะสูง: ก้ม
@@ -1928,11 +1975,13 @@ function X.defend(me, kind, windup, active, name)
     local sf = X.stamFrac(me)
     local dirs = SLIP_FOR[kind]
     local wantSlip = cb.defMode ~= DEF_BLOCK and dirs ~= nil and cb.api.slip ~= nil
-        and left >= cb.slipMinWindup and (sf == nil or sf > 0.18)
+        and left >= cb.slipMinWindup
     -- โหมดอัจฉริยะ: หมัดตรงตอนสตามินาน้อย กันถูกกว่าหลบ / เตะกับเข่าหลบเสมอถ้าทัน (กันเตะเสียสตามินาเยอะ)
-    if cb.defMode == DEF_SMART and kind == "straight" and sf and sf < 0.4 then wantSlip = false end
+    -- สตามินาไม่พอหลบ (4.5) → กัน
+    local stam = me:GetAttribute("Stamina")
+    if type(stam) == "number" and stam < 5 and not cb.stamLock then wantSlip = false end
     if not wantSlip then
-        X.blockFor(math.max(0, windup) + active + 0.12, name, kind)
+        X.blockFor(math.max(0, left) + active + 0.05, name, kind) -- ปล่อยการ์ดเร็วสุด (กันอยู่ regen เหลือ 35%)
         return
     end
     local dir = dirs[math.random(1, #dirs)]
@@ -1962,7 +2011,9 @@ local function onIncomingMove(attacker, moveName, aimPos, part)
     local C = loadGameData()
     local windup, active, recover, M = X.timing(C, moveName)
     local kind = X.kind(M, moveName)
-    if kind == "kick" then kind = X.isLowPart(part) and "kick_low" or "kick_high" end
+    if kind == "kick" then
+        kind = part.Name == "UpperTorso" and "kick_body" or X.isLowPart(part) and "kick_low" or "kick_high"
+    end
     local key = tostring(moveName)
     local L = AF.learn[key]
     if not L then L = { n = 0, hitN = 0, hitSum = 0, kind = kind, known = M ~= nil } AF.learn[key] = L end
@@ -1990,6 +2041,9 @@ local function onIncomingMove(attacker, moveName, aimPos, part)
     end
     if not threat then cb.status = "ไม่กัน (ตีไม่ถึง → รอสวน): " .. why return end
     if cb.busy then cb.status = "โดน " .. key .. " ระหว่างออกท่า" return end -- ตัวเกมปล่อยการ์ดตอนเราออกท่า
+    -- จับขาเตะ (Grapple.CatchWindow 0.75 / CatchReach): เตะเตะกลาง/ต่ำ/ถีบ ที่ไม่ใช่ Signature → กันแล้วกด Grab ตอนขาถึง
+    if cb.catchOn and M and not M.Signature and (kind == "kick_body" or kind == "kick_low" or kind == "teep")
+        and os.clock() - AF.lastCatch > 1.5 and X.tryCatch(C, windup, active, key) then return end
     X.defend(me, kind, windup, active, key)
 end
 
@@ -2146,6 +2200,9 @@ end
 
 -- ปุ่มตัวปรับระดับ สูง/ต่ำ (จอเกมมีปุ่ม "สูง" "ต่ำ") หาเองจาก CombatConfig.Keys ด้วยชื่อ action ที่ไม่ใช่ท่า
 function X.modSpec(C, which)
+    if AF.mods == nil and type(C.Keys) == "table" and (C.Keys.KickLegs or C.Keys.BodyShot) then
+        AF.mods = { low = C.Keys.KickLegs and "KickLegs" or nil, body = C.Keys.BodyShot and "BodyShot" or nil }
+    end
     if AF.mods == nil then
         AF.mods = {}
         if type(C.Keys) == "table" then
@@ -2163,6 +2220,22 @@ function X.modSpec(C, which)
     return inputSpecFor(C, action), action
 end
 
+-- จับขาเตะ: ยกการ์ด แล้วกดปุ่ม Grab ของเกมตอนขาถึง (ถ้าจับได้ Combat.Grapple.holding จะเป็น kind "Kick" → Sweep/Single)
+function X.tryCatch(C, windup, active, name)
+    local spec = inputSpecFor(C, "Grab")
+    if not (spec and canInput(spec)) then return false end
+    AF.lastCatch = os.clock()
+    X.blockFor(math.max(0, windup - X.ping()) + active + 0.05, name, "จับขา")
+    task.delay(math.max(0, windup - X.ping() - 0.02), function()
+        if not alive then return end
+        if cb.blocking then fireBlock(false) end
+        doInput(spec)
+        cb.status = "จับขา " .. tostring(name) .. " (กด Grab)"
+    end)
+    AF.lastDef = "จับขา " .. tostring(name)
+    return true
+end
+
 local function faceTo(pos, pitch)
     local cam = workspace.CurrentCamera
     if not cam then return end
@@ -2176,7 +2249,7 @@ end
 --   humanoid = Humanoid:Move ทุกเฟรม (หลัง ControlModule ด้วย BindToRenderStep)
 --   moveto   = Humanoid:MoveTo จุดเป้า
 --   key      = กด W/S ค้าง (keypress / VirtualInputManager / TouchInput) โดยหันกล้องเข้าเป้า
-local MV = { order = { "control", "humanoid", "moveto", "key" }, idx = 1, cur = "control", lastPos = nil, lastT = 0,
+local MV = { order = { "key", "humanoid", "moveto", "control" }, idx = 1, cur = "key", lastPos = nil, lastT = 0,
     works = nil, fails = 0, key = nil, ctrl = nil, patched = false, lastMoveTo = 0 }
 
 function X.controls()
@@ -2240,18 +2313,18 @@ end
 -- กดค้างปุ่มเดิน (code = Enum.KeyCode.W/S หรือ nil = ปล่อย)
 function X.key(code)
     if MV.key == code then return end
+    -- v7: เกมไม่มี ControlModule เดินด้วยปุ่มของตัวเอง (CombatConfig.Keys MoveUp=W MoveDown=S) จึงฉีดผ่าน TouchInput ก่อน
     local function send(c, down)
-        if IN.keypress and IN.keyrelease then
-            local vk = c == Enum.KeyCode.W and 0x57 or 0x53
-            pcall(down and IN.keypress or IN.keyrelease, vk)
-            return
-        end
+        local t = IN.touch()
+        if t and pcall(down and t.hold or t.let, c, "txmove") then return end
         if X.VIM then
             local ok = pcall(function() X.VIM:SendKeyEvent(down, c, false, game) end)
             if ok then return end
         end
-        local t = IN.touch()
-        if t then pcall(down and t.hold or t.let, c, "txmove") end
+        if IN.keypress and IN.keyrelease then
+            local vk = c == Enum.KeyCode.W and 0x57 or c == Enum.KeyCode.S and 0x53 or c == Enum.KeyCode.A and 0x41 or 0x44
+            pcall(down and IN.keypress or IN.keyrelease, vk)
+        end
     end
     if MV.key then send(MV.key, false) end
     MV.key = code
@@ -2306,6 +2379,7 @@ function X.moveCheck(root)
             MV.miss = 0
             MV.idx = MV.idx % #MV.order + 1
             MV.cur = MV.order[MV.idx]
+            if MV.cur == "control" and not X.controls() then MV.idx = 1 MV.cur = MV.order[1] end -- เกมนี้ไม่มี ControlModule
             X.key(nil)
         end
     else
@@ -2333,8 +2407,43 @@ cleanups[#cleanups + 1] = function()
 end
 
 -- ----- เลือกท่า -----
+-- ปุ่มของท่า: { spec, hold = วินาทีกดค้าง, back = กด S ค้างด้วย }
+function X.specFor(C, name)
+    local s = inputSpecFor(C, name)
+    if s then return s end
+    local M = C.Moves[name]
+    if type(M) ~= "table" then return nil end
+    if M.Signature then
+        s = inputSpecFor(C, "Signature")
+        return s and { m = s.m, k = s.k } or nil
+    end
+    for pn, P in pairs(C.Moves) do
+        if type(P) == "table" and (P.Hold == name or P.HoldBack == name) then
+            local ps = inputSpecFor(C, pn)
+            if ps then return { m = ps.m, k = ps.k, hold = 0.4, back = P.HoldBack == name } end
+        end
+    end
+    -- เข่าในคลินช์ / กวาดหลังจับขา: ใช้ปุ่มเตะข้างเดียวกัน (เดา ยังไม่ยืนยัน)
+    if M.Leg and (M.ClinchOnly or M.CatchOnly) then
+        local ps = inputSpecFor(C, M.Leg == "Left" and "LeadRound" or "RearRound")
+        if ps then return { m = ps.m, k = ps.k } end
+    end
+    return nil
+end
+
+function X.press(spec)
+    if not spec.hold then return doInput(spec) end
+    local back = spec.back and { k = Enum.KeyCode.S } or nil
+    if back then X.holdSpec(back, true) end
+    local ok = X.holdSpec(spec, true)
+    task.wait(spec.hold)
+    X.holdSpec(spec, false)
+    if back then X.holdSpec(back, false) end
+    return ok
+end
+
 local function useModeFor(C, name)
-    local spec = inputSpecFor(C, name)
+    local spec = X.specFor(C, name)
     local inputOk = spec ~= nil and canInput(spec)
     if cb.mode == "remote" then return "remote", nil end
     if cb.mode == "input" then return inputOk and "input" or nil, spec end
@@ -2364,7 +2473,9 @@ function X.choose(rows, prefer, fast, sf)
     local total, ws = 0, {}
     for i, r in ipairs(pool) do
         local cost = math.max(r.M.Stamina or 10, 1)
-        local w = (r.M.Damage or 1) / cost
+        if r.M.FreeRepeats then cost = cost * 0.6 end -- Jab: FreeRepeats = 2
+        local w = (r.M.Damage or r.M.KO or 0.5) / cost
+        if r.M.Signature then w = w * 1.5 end
         if sf and sf < 0.5 then w = w / cost end -- สตามินาน้อย: เน้นท่าประหยัด
         ws[i] = w
         total += w
@@ -2384,12 +2495,23 @@ local function planAttack(C, me, tgt, part)
     local sf = X.stamFrac(me)
     local leg = X.legPart(tgt, part)
     local dMin
+    X.signature(C, me)
+    local myHrp, tHrp = me:FindFirstChild("HumanoidRootPart"), tgt:FindFirstChild("HumanoidRootPart")
     for _, name in ipairs(X.catalog(C)) do
         local M0 = C.Moves[name]
         local kind = X.kind(M0, name)
-        if X.styleAllows(kind) then
+        if X.styleAllows(kind) and X.stateAllows(M0, name) then
             local o, reach, M, est = moveGeometry(C, me, name)
-            if o then
+            if M0.Signature and type(M0.Step) == "table" and type(M0.Step.Ideal) == "number" and myHrp and tHrp then
+                -- Signature: ระยะในอุดมคติจาก Step.Ideal (วัดราก-ราก) ยอมคลาด ±1 / ไม่เกิน Step.Most
+                local d = (tHrp.Position - myHrp.Position).Magnitude
+                local how, spec = useModeFor(C, name)
+                local hi = math.min(M0.Step.Ideal + 1, M0.Step.Most or (M0.Step.Ideal + 1))
+                local row = { name = name, M = M0, est = true, reach = M0.Step.Ideal, cap = 1, d = d, gap = d - M0.Step.Ideal, how = how, spec = spec,
+                    stamOk = cb.stamLock or not (cb.saveStamina and type(stam) == "number" and stam < (M0.Stamina or 0)), kind = kind, sig = true }
+                row.ok = d >= M0.Step.Ideal - 1 and d <= hi and how == "input" and row.stamOk
+                rows[#rows + 1] = row
+            elseif o then
                 local cap = stepCapOf(C, me, M)
                 local aim = part
                 if kind == "kick" and leg and (leg.Position - o).Magnitude < (part.Position - o).Magnitude then aim = leg end
@@ -2412,12 +2534,12 @@ local function planAttack(C, me, tgt, part)
     for _, r in ipairs(rows) do
         if r.reach and r.arm and (not shortest or r.reach < shortest) then shortest = r.reach end
     end
-    local close = dMin and shortest and dMin <= cb.closeFrac * shortest or false
+    local close = (dMin and shortest and dMin <= cb.closeFrac * shortest) or AF.clinching
     local has = { arm = false, kick = false, close = false }
     for _, r in ipairs(rows) do
         if r.ok then
             if r.arm then has.arm = true end
-            if r.kind == "kick" then has.kick = true end
+            if r.kind == "kick" or r.kind == "teep" or r.kind == "spin" then has.kick = true end
             if r.kind == "uppercut" or r.kind == "hook" or r.kind == "knee" then has.close = true end
         end
     end
@@ -2425,9 +2547,9 @@ local function planAttack(C, me, tgt, part)
     if close and has.close and not (has.kick and math.random() < cb.kickShare * 0.3) then
         prefer, band = { uppercut = true, hook = true, knee = true }, "ประชิด"
     elseif has.kick and (not has.arm or math.random() < cb.kickShare) then
-        prefer, band = { kick = true }, "เตะ"
+        prefer, band = { kick = true, teep = true, spin = true }, "เตะ"
     elseif has.arm then
-        prefer, band = { straight = true, hook = true, uppercut = true }, "กลาง (ท่าแขน)"
+        prefer, band = { straight = true, hook = true, uppercut = true, overhand = true }, "กลาง (ท่าแขน)"
     elseif has.kick or has.close then
         prefer, band = nil, "ไกล (ขา)"
     else
@@ -2487,24 +2609,36 @@ end
 -- ออกท่าที่เลือก: เตะจะสุ่ม สูง/ต่ำ (เล็งหัว หรือ ขาข้างใกล้) + กดปุ่ม สูง/ต่ำ ของเกมถ้าหาเจอ
 function X.execute(C, pick, tgt, part, root)
     local aim, height = part, nil
-    if pick.kind == "kick" then
+    if pick.kind == "kick" and not pick.sig then
+        -- เตะ Round: ไม่กดตัวปรับ = หัว · BodyShot ค้าง = ลำตัว · KickLegs ค้าง = ขา
         local ts = X.stamFrac(tgt)
-        local pHigh = cb.highKick
-        if AF.missStreak >= 2 then pHigh = pHigh * 0.5 end -- การ์ดบนแน่น → เตะต่ำมากขึ้น
+        local pHigh, pBody = cb.highKick, cb.bodyKick
+        if AF.missStreak >= 2 then pHigh = pHigh * 0.5 end -- การ์ดบนแน่น → เตะต่ำ/ลำตัวมากขึ้น
         if ts and ts < 0.3 then pHigh = math.min(1, pHigh + 0.25) end -- เป้าเหนื่อย → หาหัว
-        height = math.random() < pHigh and "high" or "low"
-        if height == "low" then
-            aim = X.legPart(tgt, root) or tgt:FindFirstChild("LowerTorso") or part
-        else
-            aim = tgt:FindFirstChild("Head") or part
-        end
+        local x = math.random()
+        height = x < pHigh and "high" or x < pHigh + pBody and "body" or "low"
+    elseif (pick.kind == "straight" or pick.kind == "hook" or pick.kind == "uppercut") and not AF.clinching then
+        local pB = cb.bodyPunch
+        if AF.missStreak >= 2 then pB = math.min(1, pB + 0.3) end
+        if math.random() < pB then height = "body" end
+    end
+    if height == "low" then
+        aim = X.legPart(tgt, root) or tgt:FindFirstChild("LowerTorso") or part
+    elseif height == "body" then
+        aim = tgt:FindFirstChild("UpperTorso") or part
+    elseif height == "high" then
+        aim = tgt:FindFirstChild("Head") or part
     end
     if pick.how == "input" then
         local mod = height and X.modSpec(C, height) or nil
         if mod then X.holdSpec(mod, true) task.wait(0.03) end
-        local ok, why = attackInput(pick.M, pick.spec, aim, height ~= nil)
+        if cb.face then faceTo(aim.Position, height ~= nil and not mod) end
+        if cb.blocking then fireBlock(false) end
+        local ok = X.press(pick.spec)
+        if ok then cb.sent.input += 1 end
+        task.wait(0.06)
         if mod then task.delay(0.15, function() X.holdSpec(mod, false) end) end
-        return ok, why, height
+        return ok, ok and nil or "กดปุ่มไม่สำเร็จ", height
     end
     local ok, why = attackRemote(pick.M, tgt, aim, root, C, pick.name)
     return ok, why, height
@@ -2534,11 +2668,16 @@ end
 function X.grabReason(tgt, dist, ctr, counterNow)
     local range = cb.api.grabRange and cb.api.grabRange() or 6
     if dist > range then return nil end
-    if counterNow and ctr and (ctr.kind == "kick_high" or ctr.kind == "kick_low") then return "Takedown", "สวนเตะ → จับล้ม" end
     local rocked = tgt:GetAttribute("Rocked")
-    if rocked == true or (type(rocked) == "number" and rocked > 0) then return "Takedown", "เป้ามึน (Rocked)" end
+    local isRocked = rocked == true or (type(rocked) == "number" and rocked > 0) or rocked == "Rocked"
     local ts = X.stamFrac(tgt)
-    if ts and ts < 0.25 then return "Takedown", ("เป้าสตามินาต่ำ %.0f%%"):format(ts * 100) end
+    if AF.clinching then -- อยู่ในคลินช์: ทุ่มด้วย ClinchShot เมื่อเป้าอ่อนแรง
+        if isRocked or (ts and ts < 0.45) then return "Takedown", "คลินช์ → ClinchShot" end
+        return nil
+    end
+    if counterNow and ctr and (ctr.kind == "kick_high" or ctr.kind == "kick_low" or ctr.kind == "kick_body" or ctr.kind == "teep") then return "Shot", "สวนเตะ → Shot" end
+    if isRocked then return "Shot", "เป้ามึน (Rocked)" end
+    if ts and ts < 0.25 then return "Shot", ("เป้าสตามินาต่ำ %.0f%%"):format(ts * 100) end
     if AF.missStreak >= 3 then return "Clinch", "ตีไม่เข้า " .. AF.missStreak .. " ครั้ง (การ์ดแน่น)" end
     return nil
 end
@@ -2548,7 +2687,7 @@ local COUNTER_PREFER = {
     Duck = { uppercut = true, hook = true },
     Left = { hook = true, straight = true },
     Right = { hook = true, straight = true },
-    Back = { kick = true, straight = true },
+    Back = { kick = true, teep = true, straight = true },
     Block = { straight = true, hook = true },
 }
 
@@ -2573,6 +2712,19 @@ local function fightStep()
             cb.status = ok and "โดนจับ → Shove" or ("โดนจับ: " .. tostring(e))
         end
         return
+    end
+    -- สถานะจับ: เราจับใครอยู่ไหม (kind "Kick" = จับขาเตะได้)
+    AF.clinching, AF.catching = false, false
+    if cb.api.holding then
+        local held, hk = cb.api.holding(me)
+        if held then
+            if hk == "Kick" then AF.catching = true else AF.clinching = true end
+        end
+    end
+    if AF.catching and cb.api.single and now - AF.lastGrab > 0.4 and math.random() < 0.5 then
+        AF.lastGrab = now
+        local ok = cb.api.single()
+        if ok then cb.status = "จับขาได้ → Single leg" return end
     end
     -- เป้าล้ม/OpenGuard → ลงพื้นตาม
     if cb.groundOn and cb.api.ground and now - AF.lastGround > 1 then
@@ -2697,7 +2849,7 @@ local function fightStep()
     AF.readyAt = os.clock() + (M.Windup or 0.2) + (M.Active or 0.2) + (M.Recover or 0.3)
     AF.nextAt = AF.readyAt + cb.interval
     if res then
-        cb.status = ("ออก %s%s (%s) ระยะ %.1f ขาด %+.1f | %s"):format(pick.name, height == "high" and " สูง" or height == "low" and " ต่ำ" or "",
+        cb.status = ("ออก %s%s (%s) ระยะ %.1f ขาด %+.1f | %s"):format(pick.name, height == "high" and " สูง" or height == "low" and " ต่ำ" or height == "body" and " ลำตัว" or "",
             pick.how, pick.d, pick.gap, band)
     else
         cb.status = tostring(why)
@@ -2859,7 +3011,7 @@ local function setStrike(v)
             return
         end
         AF.fmSent = false
-        MV.idx, MV.cur, MV.lastPos = 1, cb.moveMethod ~= "auto" and cb.moveMethod or "control", nil
+        MV.idx, MV.cur, MV.lastPos = 1, cb.moveMethod ~= "auto" and cb.moveMethod or MV.works or "key", nil
     else
         X.setMove(nil)
     end
@@ -2919,6 +3071,8 @@ local function buildFightControls(S)
     a:Toggle({ Id = "af-counter", Name = "เค้าเตอร์ช่วงศัตรูดึงท่ากลับ", Default = true, Callback = function(v) cb.counterOn = v == true end })
     a:Toggle({ Id = "af-beat", Name = "ชิงตีก่อนถ้าท่าเราเร็วกว่า", Default = true, Callback = function(v) cb.beatOn = v == true end })
     a:Toggle({ Id = "af-grab", Name = "จับล็อกอัตโนมัติ (สวนเตะ/เป้ามึน/เป้าเหนื่อย/การ์ดแน่น)", Default = true, Callback = function(v) cb.grabOn = v == true end })
+    a:Toggle({ Id = "af-catch", Name = "จับขาเตะ (กด Grab ตอนเตะกลาง/ต่ำมาถึง) · ทดลอง", Default = true, Callback = function(v) cb.catchOn = v == true end })
+    a:Toggle({ Id = "af-sig", Name = "ใช้ท่า Signature ที่ติดตั้ง (ปุ่ม R)", Default = true, Callback = function(v) cb.sigOn = v == true end })
     a:Toggle({ Id = "af-shove", Name = "โดนจับ → Shove หนีอัตโนมัติ", Default = true, Callback = function(v) cb.shoveOn = v == true end })
     a:Toggle({ Id = "af-ground", Name = "เป้าล้ม → ลงพื้นตาม", Default = false, Callback = function(v) cb.groundOn = v == true end })
     a:Dropdown({ Id = "af-style", Name = "ชุดท่า", Options = { STYLE_AUTO, STYLE_ARMS, STYLE_LEGS }, Default = cb.style, Callback = function(c) cb.style = c end })
@@ -2939,7 +3093,9 @@ local function buildFightControls(S)
 
     local b = S("ปรับค่า AI (uncalibrated)", "Right")
     b:Slider({ Id = "af-kick", Name = "โอกาสเลือกเตะ (เมื่อหมัดก็ถึง)", Min = 0, Max = 1, Step = 0.05, Default = 0.4, Callback = function(v) cb.kickShare = tonumber(v) or 0.4 end })
-    b:Slider({ Id = "af-highkick", Name = "สัดส่วนเตะสูง (ที่เหลือ = เตะต่ำ)", Min = 0, Max = 1, Step = 0.05, Default = 0.5, Callback = function(v) cb.highKick = tonumber(v) or 0.5 end })
+    b:Slider({ Id = "af-highkick", Name = "สัดส่วนเตะสูง (หัว)", Min = 0, Max = 1, Step = 0.05, Default = 0.4, Callback = function(v) cb.highKick = tonumber(v) or 0.4 end })
+    b:Slider({ Id = "af-bodykick", Name = "สัดส่วนเตะลำตัว (ที่เหลือ = เตะขา)", Min = 0, Max = 1, Step = 0.05, Default = 0.25, Callback = function(v) cb.bodyKick = tonumber(v) or 0.25 end })
+    b:Slider({ Id = "af-bodypunch", Name = "โอกาสต่อยลำตัว (BodyShot)", Min = 0, Max = 1, Step = 0.05, Default = 0.2, Callback = function(v) cb.bodyPunch = tonumber(v) or 0.2 end })
     b:Slider({ Id = "af-lunge", Name = "ออกท่าเมื่อขาดระยะ ≤ สัดส่วนก้าวเข้า", Desc = "0 = ต้องถึงระยะแขน/ขาเป๊ะ 1 = ใช้ก้าวเข้าเต็ม", Description = "0 = ต้องถึงระยะแขน/ขาเป๊ะ · 1 = ใช้ก้าวเข้า (StepIn) เต็มที่", Min = 0, Max = 1, Step = 0.05, Default = 0.7, Callback = function(v) cb.lungeShare = tonumber(v) or 0.7 end })
     b:Slider({ Id = "af-close", Name = "ประชิด = ระยะ ≤ สัดส่วนของระยะแขน", Description = "ประชิดจะใช้ อัปเปอร์คัต/ฮุก/เข่า", Min = 0.2, Max = 1, Step = 0.05, Default = 0.55, Callback = function(v) cb.closeFrac = tonumber(v) or 0.55 end })
     b:Slider({ Id = "af-chase", Name = "รัศมีหาเป้า (stud)", Min = 6, Max = 120, Step = 1, Default = 40, Callback = function(v) cb.chase = tonumber(v) or 40 end })
@@ -2978,7 +3134,7 @@ xpcall(function()
 --  ไม่ได้รันในเกมจริง: ทุกปุ่มด้านล่างยังไม่ผ่านการทดสอบ
 ----------------------------------------------------------------
 local FA = {
-    gap = { slip = 0.6, grab = 0.5 },           -- uncalibrated: ระยะห่างขั้นต่ำระหว่างการส่ง (ฝั่งเรา)
+    gap = { slip = 0.55, grab = 0.5 },         -- slip = CombatConfig.Slip.Time 0.55           -- uncalibrated: ระยะห่างขั้นต่ำระหว่างการส่ง (ฝั่งเรา)
     grabRange = 6,                               -- uncalibrated: ระยะที่ยอมกอด/ลงพื้น (stud) ซอร์สใช้ 5 กับ ground-enter
     delayClinch = 0.17, delayShot = 0.25,        -- จาก Spy.txt (23.36->23.53, 25.36->25.61) uncalibrated
     driveGap = 0.25,                             -- FighterController ส่ง drive ซ้ำห่างอย่างน้อย 0.25 วินาที
@@ -3148,7 +3304,8 @@ end
 -- ----- กอด / ลงพื้น / drive / ปล่อย / ผลัก / single / slam -----
 local GRAB = {
     Clinch = { move = "Clinch", part = "Head", grab = "Clinch" },        -- Spy.txt 23.36 -> 23.53
-    Takedown = { move = "ClinchShot", part = "LowerTorso", grab = "Shot" }, -- Spy.txt 25.36 -> 25.61
+    Takedown = { move = "ClinchShot", part = "LowerTorso", grab = "Shot" }, -- Spy.txt 25.36 -> 25.61 (ClinchOnly: ใช้ในคลินช์)
+    Shot = { move = "Shot", part = "LowerTorso", grab = "Shot" },            -- v7: ช็อตจากท่ายืน (CombatConfig.Moves.Shot)
 }
 
 local function grabCycle(kind)
@@ -3322,6 +3479,8 @@ cb.api.shove = sendShove
 cb.api.heldBy = function(me) return grappleFn("heldBy", me) end
 cb.api.ground = sendGroundEnter
 cb.api.grabRange = function() return FA.grabRange end
+cb.api.holding = function(me) return grappleFn("holding", me) end
+cb.api.single = sendSingle
 
 -- ----- UI -----
 local secMode = T.fight:Section({ Name = "โหมด / ท่าทาง", Side = "Left", Icon = "shield-alert" })
@@ -3356,11 +3515,12 @@ local secSlip = T.fight:Section({ Name = "Slip", Side = "Left", Icon = "activity
 for _, d in ipairs(SLIP_DIRS) do
     secSlip:Button({ Name = "Slip " .. d, Icon = "activity", Callback = function() reportResult("Slip " .. d, sendSlip(d)) end })
 end
-secSlip:Slider({ Id = "fa-slipgap", Name = "ห่างกันกี่วินาที · uncalibrated", Min = 0.2, Max = 2, Step = 0.05, Default = 0.6, Callback = function(v) FA.gap.slip = tonumber(v) or 0.6 end })
+secSlip:Slider({ Id = "fa-slipgap", Name = "ห่างกันกี่วินาที · uncalibrated", Min = 0.2, Max = 2, Step = 0.05, Default = 0.55, Callback = function(v) FA.gap.slip = tonumber(v) or 0.55 end })
 
 local secGrab = T.fight:Section({ Name = "กอด / ลงพื้น", Side = "Right", Icon = "navigation" })
 secGrab:Button({ Name = "Clinch เป้าใกล้สุด", Icon = "navigation", Callback = function() task.spawn(function() reportResult("Clinch", grabCycle("Clinch")) end) end })
-secGrab:Button({ Name = "Takedown (ClinchShot) เป้าใกล้สุด", Icon = "navigation", Callback = function() task.spawn(function() reportResult("Takedown", grabCycle("Takedown")) end) end })
+secGrab:Button({ Name = "Shot (ช็อตจากท่ายืน) เป้าใกล้สุด", Icon = "navigation", Callback = function() task.spawn(function() reportResult("Shot", grabCycle("Shot")) end) end })
+secGrab:Button({ Name = "Takedown (ClinchShot ในคลินช์) เป้าใกล้สุด", Icon = "navigation", Callback = function() task.spawn(function() reportResult("Takedown", grabCycle("Takedown")) end) end })
 secGrab:Toggle({ Id = "fa-drive", Name = "Drive ไปทางเป้า", Description = "ส่ง Grapple(\"drive\", ทิศ) ซ้ำทุก 0.25 วินาที และส่งศูนย์เมื่อปิด", Default = false,
     Callback = function(v)
         if v == true then
