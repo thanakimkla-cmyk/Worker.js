@@ -1,6 +1,10 @@
 --[[
-    TripleX Hub | Ragdoll MMA (เกม "Combat" PlaceId 100580661895757) | Delta iOS  (v7)
+    TripleX Hub | Ragdoll MMA (เกม "Combat" PlaceId 100580661895757) | Delta iOS  (v8)
     UI = AstraUI ตัวเดียวกับ TripleX_29 / Hub Ragdoll MMA เดิม
+
+    v8: เดิน = แทนจอยของเกม (TouchInput.stick) 2 แบบแกน + ดันตัวด้วยฟิสิกส์ (push) · ดั้มโค้ดเดินจาก getgc
+        สแกนเป้า (กันสูง/กันต่ำ/การ์ดแตก/มึน/ส่วนที่เจ็บสุด) เลือกจุดตี · เตะต่ำมา → กันต่ำ · Signature ใช้เมื่อเกจเต็ม
+        Rocked ใช้เกณฑ์ ≥ 0.35 (v7 นับ 0.02 เป็นมึน) · เป้ายืนกันค้าง → Shot
 
     v7: ปรับตาม AI_Knowledge.txt จริง
         - เดิน: เกมไม่มี ControlModule → กด W/S ผ่าน TouchInput ของเกมเป็นวิธีแรก (MoveUp/MoveDown ใน CombatConfig.Keys)
@@ -1619,7 +1623,10 @@ cb = {
     bodyKick = 0.25,       -- สัดส่วนเตะลำตัว (กด BodyShot ค้าง) ที่เหลือ = เตะต่ำ (กด KickLegs ค้าง)
     bodyPunch = 0.2,       -- โอกาสต่อยลำตัว (กด BodyShot ค้าง)
     catchOn = true,        -- จับขาเตะ (กด Grab ตอนเตะลำตัว/ต่ำมาถึง) ทดลอง
-    sigOn = true,          -- ใช้ท่า Signature (ปุ่ม R) ที่ติดตั้งไว้
+    sigOn = true,          -- ใช้ท่า Signature (ปุ่ม R) เมื่อเกจ Signature เต็ม
+    checkLow = true,       -- เตะต่ำมา → กันต่ำ (เช็คเตะ) ทดลอง: Block arg2 = low
+    readGuard = true,      -- อ่านการ์ดเป้า (Blocking/BlockLow/GuardBroken) + ส่วนที่บาดเจ็บสุด แล้วเลือกจุดตี
+    pushSpeed = 10,        -- วิธีเดิน push: ความเร็วดันตัว (stud/s)
     defMode = DEF_SMART,
     slipLead = 0.08,       -- หลบก่อนท่าถึงกี่วินาที
     slipMinWindup = 0.1,   -- ถ้าเหลือเวลาน้อยกว่านี้ ไม่ทันหลบ → กันแทน
@@ -1815,9 +1822,16 @@ end
 function X.stateAllows(M, name)
     if M.ClinchOnly then return AF.clinching end
     if M.CatchOnly then return AF.catching end
-    if M.Signature then return cb.sigOn and AF.sig == name end
+    if M.Signature then return cb.sigOn and AF.sig == name and X.sigReady() end
     if AF.catching then return false end
     return true
+end
+
+-- Attribute "Signature" ของตัวละครเป็นเกจ 0..1 (ใน dump: 0.36) → ใช้ได้เมื่อเต็ม
+function X.sigReady()
+    local ch = player.Character
+    local v = ch and ch:GetAttribute("Signature")
+    return type(v) == "number" and v >= 0.99
 end
 
 -- หาท่า Signature ที่ติดตั้ง: ไล่ Attribute ของผู้เล่น/ตัวละคร หาค่าที่ตรงกับชื่อท่า Signature=true
@@ -1938,12 +1952,15 @@ local function nearestTarget(root, maxDist)
 end
 
 -- ----- ส่ง Block (รูปแบบจาก Spy.txt: Block(bool, false, เวลา server, nil)) -----
-function fireBlock(down)
+-- arg2 = กันต่ำ (เดาจาก Attribute BlockLow + ทิปเกม "บล็อก ต่ำ ตอนเตะถึงเพื่อเช็ค") ยังไม่ยืนยัน
+function fireBlock(down, low)
     if not CR.Block then return end
-    local ok = pcall(function() CR.Block:FireServer(down, false, workspace:GetServerTimeNow(), nil) end)
+    low = down and low == true or false
+    local ok = pcall(function() CR.Block:FireServer(down, low, workspace:GetServerTimeNow(), nil) end)
     if ok then
         cb.sent.block += 1
         cb.blocking = down
+        cb.blockingLow = low
     end
 end
 
@@ -1963,8 +1980,8 @@ local SLIP_FOR = {
     grab = { "Back" },              -- โดนเข้าจับ/ช็อต: ถอยหนี
 }
 
-function X.blockFor(t, name, kind)
-    if not cb.blocking then fireBlock(true) end
+function X.blockFor(t, name, kind, low)
+    if not cb.blocking or (cb.blockingLow or false) ~= (low == true) then fireBlock(true, low) end
     cb.blockUntil = math.max(cb.blockUntil, os.clock() + t)
     AF.lastDef, AF.counterBias = "กัน " .. tostring(name), "Block"
     cb.status = ("กัน %s [%s] (%.2fs)"):format(tostring(name), tostring(kind), t)
@@ -1973,6 +1990,11 @@ end
 function X.defend(me, kind, windup, active, name)
     local left = windup - X.ping()
     local sf = X.stamFrac(me)
+    -- เตะต่ำ: เช็คด้วยการกันต่ำตอนขาถึง (วิธีที่เกมแนะนำ)
+    if kind == "kick_low" and cb.checkLow then
+        X.blockFor(math.max(0, left) + active + 0.05, name, "เช็คเตะต่ำ", true)
+        return
+    end
     local dirs = SLIP_FOR[kind]
     local wantSlip = cb.defMode ~= DEF_BLOCK and dirs ~= nil and cb.api.slip ~= nil
         and left >= cb.slipMinWindup
@@ -2005,7 +2027,13 @@ local function onIncomingMove(attacker, moveName, aimPos, part)
     if not alive then return end
     if typeof(attacker) ~= "Instance" or not attacker:IsA("Model") then return end
     local _, me = myRoot()
-    if not me or attacker == me then return end
+    if me and attacker == me then -- Move ของเราเอง: จำว่า Signature ที่ติดตั้งคือท่าไหน
+        local Cm = loadGameData()
+        local Mm = Cm and Cm.Moves[moveName]
+        if type(Mm) == "table" and Mm.Signature then AF.sig = moveName end
+        return
+    end
+    if not me then return end
     if typeof(part) ~= "Instance" or not part:IsDescendantOf(me) then return end
     local now = os.clock()
     local C = loadGameData()
@@ -2249,7 +2277,7 @@ end
 --   humanoid = Humanoid:Move ทุกเฟรม (หลัง ControlModule ด้วย BindToRenderStep)
 --   moveto   = Humanoid:MoveTo จุดเป้า
 --   key      = กด W/S ค้าง (keypress / VirtualInputManager / TouchInput) โดยหันกล้องเข้าเป้า
-local MV = { order = { "key", "humanoid", "moveto", "control" }, idx = 1, cur = "key", lastPos = nil, lastT = 0,
+local MV = { order = { "stick", "stick2", "key", "push", "humanoid", "moveto", "control" }, idx = 1, cur = "stick", lastPos = nil, lastT = 0,
     works = nil, fails = 0, key = nil, ctrl = nil, patched = false, lastMoveTo = 0 }
 
 function X.controls()
@@ -2339,7 +2367,36 @@ function X.setMove(dir, goal, back)
     end
 end
 
+-- จอยของเกมเอง: แทน TouchInput.stick ให้คืนทิศของเรา (ชนิดค่าที่คืนเรียนจากค่าจริงตอนไม่ได้เดิน)
+-- stick = แกน y เดินหน้าเป็นบวก · stick2 = แกน y เดินหน้าเป็นลบ (แบบพิกัดจอ)
+function X.patchStick()
+    if MV.stickPatched then return end
+    local t = IN.touch()
+    if not (t and type(t.stick) == "function") then return end
+    MV.stickPatched = true
+    local orig = t.stick
+    MV.origStick = orig
+    t.stick = function(...)
+        if (MV.cur == "stick" or MV.cur == "stick2") and X.moveActive() then
+            local v = X.camRelative(AF.moveDir) -- หน้า = -Z
+            local fwd = MV.cur == "stick" and -v.Z or v.Z
+            if MV.stickType == "Vector3" then return Vector3.new(v.X, 0, v.Z) end
+            return Vector2.new(v.X, fwd)
+        end
+        local r = table.pack(orig(...))
+        if r.n > 0 and r[1] ~= nil then MV.stickType = typeof(r[1]) end
+        return table.unpack(r, 1, r.n)
+    end
+end
+
+function X.unpatchStick()
+    local t = IN.ti
+    if MV.stickPatched and t and MV.origStick then t.stick = MV.origStick end
+    MV.stickPatched = false
+end
+
 function X.applyMove()
+    X.patchStick()
     if not X.moveActive() then
         if MV.key then X.key(nil) end
         return
@@ -2353,6 +2410,15 @@ function X.applyMove()
         if not MV.patched and hum then pcall(function() hum:Move(d, false) end) end
     elseif m == "humanoid" then
         if hum then pcall(function() hum:Move(d, false) end) end
+    elseif m == "push" then
+        -- ดันตัวด้วยความเร็วฟิสิกส์ (ตัวละครเราเป็น network owner) ใช้เมื่อปุ่ม/จอยของเกมไม่ตอบ
+        local r = myRoot()
+        if r then
+            pcall(function()
+                local v = r.AssemblyLinearVelocity
+                r.AssemblyLinearVelocity = Vector3.new(d.X * cb.pushSpeed, v.Y, d.Z * cb.pushSpeed)
+            end)
+        end
     elseif m == "moveto" then
         local now = os.clock()
         if hum and AF.moveGoal and now - MV.lastMoveTo > 0.2 then
@@ -2380,6 +2446,7 @@ function X.moveCheck(root)
             MV.idx = MV.idx % #MV.order + 1
             MV.cur = MV.order[MV.idx]
             if MV.cur == "control" and not X.controls() then MV.idx = 1 MV.cur = MV.order[1] end -- เกมนี้ไม่มี ControlModule
+            if (MV.cur == "stick" or MV.cur == "stick2") and not MV.stickPatched then MV.idx = MV.idx % #MV.order + 1 MV.cur = MV.order[MV.idx] end
             X.key(nil)
         end
     else
@@ -2404,6 +2471,7 @@ cleanups[#cleanups + 1] = function()
     pcall(function() RunService:UnbindFromRenderStep("TXAutoMove") end)
     pcall(X.key, nil)
     pcall(X.unpatchControls)
+    pcall(X.unpatchStick)
 end
 
 -- ----- เลือกท่า -----
@@ -2529,6 +2597,16 @@ local function planAttack(C, me, tgt, part)
             end
         end
     end
+    -- เกจ Signature เต็มแต่ยังไม่รู้ว่าติดท่าไหน → กด R ที่ระยะกลางของท่า Signature ทั้งหมด (~2.7)
+    if cb.sigOn and not AF.sig and X.sigReady() and myHrp and tHrp and not AF.clinching and not AF.catching then
+        local how, spec = useModeFor(C, "Signature")
+        local d = (tHrp.Position - myHrp.Position).Magnitude
+        local G = { Windup = 0.4, Active = 0.15, Recover = 0.45, Stamina = 18, Damage = 1.7, Signature = true }
+        local row = { name = "Signature(R)", M = G, est = true, reach = 2.7, cap = 1, d = d, gap = d - 2.7, how = how, spec = spec,
+            stamOk = cb.stamLock or not (type(stam) == "number" and stam < 18), kind = "kick", sig = true }
+        row.ok = d >= 2 and d <= 3.6 and how == "input" and row.stamOk
+        rows[#rows + 1] = row
+    end
     -- ย่าน: ประชิด = อัปเปอร์คัต/ฮุก/เข่า · ระยะกลาง = สุ่มระหว่างหมัดกับเตะตาม kickShare · ไกล = ท่าที่ยาวสุด
     local shortest
     for _, r in ipairs(rows) do
@@ -2607,19 +2685,50 @@ local function attackInput(M, spec, part, pitch)
 end
 
 -- ออกท่าที่เลือก: เตะจะสุ่ม สูง/ต่ำ (เล็งหัว หรือ ขาข้างใกล้) + กดปุ่ม สูง/ต่ำ ของเกมถ้าหาเจอ
+-- สแกนเป้า: การ์ด (Blocking/BlockLow/GuardBroken) + ค่าพลังส่วนต่างๆ (Head/Body/LeftLeg/RightLeg เทียบ Cap)
+function X.scanTarget(tgt)
+    local function a(n) local v = tgt:GetAttribute(n) return v end
+    local g = { blocking = a("Blocking") == true, low = a("BlockLow") == true, broken = a("GuardBroken") == true }
+    local function frac(v, cap) if type(v) ~= "number" then return 1 end return v / ((type(cap) == "number" and cap > 0) and cap or 100) end
+    g.head = frac(a("Head"), a("HeadCap"))
+    g.body = frac(a("Body"), a("BodyCap"))
+    g.legs = math.min(frac(a("LeftLeg"), a("LeftLegCap")), frac(a("RightLeg"), a("RightLegCap")))
+    local r = a("Rocked")
+    g.rocked = r == true or r == "Rocked" or (type(r) == "number" and r >= 0.35) -- dump: Rocked = 0.02 ตอนปกติ
+    g.guardTxt = g.broken and "การ์ดแตก" or g.blocking and (g.low and "กันต่ำ" or "กันสูง") or "ไม่กัน"
+    return g
+end
+
 function X.execute(C, pick, tgt, part, root)
     local aim, height = part, nil
+    local g = cb.readGuard and X.scanTarget(tgt) or nil
     if pick.kind == "kick" and not pick.sig then
         -- เตะ Round: ไม่กดตัวปรับ = หัว · BodyShot ค้าง = ลำตัว · KickLegs ค้าง = ขา
         local ts = X.stamFrac(tgt)
-        local pHigh, pBody = cb.highKick, cb.bodyKick
-        if AF.missStreak >= 2 then pHigh = pHigh * 0.5 end -- การ์ดบนแน่น → เตะต่ำ/ลำตัวมากขึ้น
-        if ts and ts < 0.3 then pHigh = math.min(1, pHigh + 0.25) end -- เป้าเหนื่อย → หาหัว
-        local x = math.random()
-        height = x < pHigh and "high" or x < pHigh + pBody and "body" or "low"
+        local wH, wB = cb.highKick, cb.bodyKick
+        local wL = math.max(0, 1 - wH - wB)
+        if AF.missStreak >= 2 then wH = wH * 0.5 end -- ตีไม่เข้า → ลงล่างมากขึ้น
+        if ts and ts < 0.3 then wH = wH + 0.25 end -- เป้าเหนื่อย → หาหัว
+        if g then
+            if g.broken or g.rocked then wH = wH + 1
+            elseif g.blocking and g.low then wH, wL = wH + 0.6, wL * 0.2 -- กันต่ำ → เตะหัว
+            elseif g.blocking then wH, wB, wL = wH * 0.15, wB + 0.3, wL + 0.4 end -- กันสูง → ลำตัว/ขา
+            -- ส่วนที่บาดเจ็บสุดได้น้ำหนักเพิ่ม
+            local lowest = math.min(g.head, g.body, g.legs)
+            if lowest < 0.85 then
+                if lowest == g.head then wH += 0.4 elseif lowest == g.body then wB += 0.4 else wL += 0.4 end
+            end
+        end
+        local x = math.random() * (wH + wB + wL)
+        height = x < wH and "high" or x < wH + wB and "body" or "low"
     elseif (pick.kind == "straight" or pick.kind == "hook" or pick.kind == "uppercut") and not AF.clinching then
         local pB = cb.bodyPunch
         if AF.missStreak >= 2 then pB = math.min(1, pB + 0.3) end
+        if g then
+            if g.broken or g.rocked or (g.blocking and g.low) then pB = 0
+            elseif g.blocking then pB = math.max(pB, 0.7) end
+            if g.body < g.head - 0.15 then pB = math.min(1, pB + 0.25) end
+        end
         if math.random() < pB then height = "body" end
     end
     if height == "low" then
@@ -2668,8 +2777,8 @@ end
 function X.grabReason(tgt, dist, ctr, counterNow)
     local range = cb.api.grabRange and cb.api.grabRange() or 6
     if dist > range then return nil end
-    local rocked = tgt:GetAttribute("Rocked")
-    local isRocked = rocked == true or (type(rocked) == "number" and rocked > 0) or rocked == "Rocked"
+    local g = X.scanTarget(tgt)
+    local isRocked = g.rocked
     local ts = X.stamFrac(tgt)
     if AF.clinching then -- อยู่ในคลินช์: ทุ่มด้วย ClinchShot เมื่อเป้าอ่อนแรง
         if isRocked or (ts and ts < 0.45) then return "Takedown", "คลินช์ → ClinchShot" end
@@ -2679,6 +2788,14 @@ function X.grabReason(tgt, dist, ctr, counterNow)
     if isRocked then return "Shot", "เป้ามึน (Rocked)" end
     if ts and ts < 0.25 then return "Shot", ("เป้าสตามินาต่ำ %.0f%%"):format(ts * 100) end
     if AF.missStreak >= 3 then return "Clinch", "ตีไม่เข้า " .. AF.missStreak .. " ครั้ง (การ์ดแน่น)" end
+    -- เป้ายืนกันค้าง → ช็อต (FightStyle Striker ช็อตเร็วขึ้น)
+    if g.blocking then
+        AF.blockSince = AF.blockSince or os.clock()
+        local need = tgt:GetAttribute("FightStyle") == "Striker" and 0.6 or 1.0
+        if os.clock() - AF.blockSince > need then AF.blockSince = nil return "Shot", "เป้ายืนกันค้าง (" .. g.guardTxt .. ")" end
+    else
+        AF.blockSince = nil
+    end
     return nil
 end
 
@@ -2763,7 +2880,9 @@ local function fightStep()
 
     local pick, band, rows = planAttack(C, me, tgt, part)
     AF.rows = rows
-    local head = ("เป้า %s | ห่างราก %.1f | ย่าน: %s | สตามินา %s"):format(tgt.Name, rootDist, band, sf and ("%.0f%%"):format(sf * 100) or "?")
+    local gs = X.scanTarget(tgt)
+    local head = ("เป้า %s | ห่างราก %.1f | ย่าน: %s | สตามินา %s | เป้า: %s หัว%.0f ตัว%.0f ขา%.0f%s"):format(tgt.Name, rootDist, band,
+        sf and ("%.0f%%"):format(sf * 100) or "?", gs.guardTxt, gs.head * 100, gs.body * 100, gs.legs * 100, gs.rocked and " มึน" or "")
     AF.report = head .. "\n" .. rowsText(rows)
 
     -- จังหวะเค้าเตอร์ / ท่าของเป้าที่กำลังมา
@@ -2936,8 +3055,45 @@ function X.dumpAI()
     add(("วิธีตอนนี้ %s | วิธีที่เดินได้จริง %s | สลับเพราะไม่ขยับ %d ครั้ง | ControlModule %s | patched %s | TouchInput %s | keypress %s | VIM %s"):format(
         MV.cur, tostring(MV.works), MV.fails, X.controls() and "เจอ" or "ไม่เจอ", tostring(MV.patched), IN.touch() and "เจอ" or "ไม่เจอ",
         IN.keypress and "มี" or "ไม่มี", X.VIM and "มี" or "ไม่มี"))
+    add(("stick hook %s | ชนิดค่าที่ stick() คืน %s"):format(tostring(MV.stickPatched), tostring(MV.stickType)))
+    -- ค้นโค้ดเดินของเกม: ฟังก์ชันใน getgc ที่มี constant MoveUp/MoveDown/stick
+    local gg = envFn("getgc")
+    local gcon = (debug and debug.getconstants) or envFn("getconstants")
+    if gg and gcon then
+        add("=== โค้ดเดินของเกม (getgc → constants)")
+        local n = 0
+        local okg, list = pcall(gg, false)
+        if okg and type(list) == "table" then
+            for _, f in ipairs(list) do
+                if n >= 15 then break end
+                if type(f) == "function" then
+                    local okc, cs = pcall(gcon, f)
+                    if okc and type(cs) == "table" then
+                        local hit = false
+                        for _, c in pairs(cs) do
+                            if c == "MoveUp" or c == "MoveDown" or c == "stick" or c == "MoveLeft" then hit = true break end
+                        end
+                        if hit then
+                            n += 1
+                            local src = "?"
+                            pcall(function() src = tostring(debug.info(f, "s")) .. ":" .. tostring(debug.info(f, "l")) .. " " .. tostring(debug.info(f, "n")) end)
+                            local strs = {}
+                            for _, c in pairs(cs) do
+                                if type(c) == "string" and #strs < 80 then strs[#strs + 1] = c end
+                            end
+                            add(src .. " | " .. table.concat(strs, " "))
+                        end
+                    end
+                end
+            end
+        end
+        if n == 0 then add("(ไม่เจอ)") end
+    else
+        add("executor ไม่มี getgc/getconstants")
+    end
     local t = IN.touch()
     if t then
+        for _, k in ipairs({ "look", "on", "bout", "spots" }) do add(("TouchInput.%s = %s"):format(k, sline(t[k], 1, {}))) end
         local ks = {}
         for k, v in pairs(t) do ks[#ks + 1] = tostring(k) .. (type(v) == "function" and "()" or "") end
         table.sort(ks)
@@ -3072,12 +3228,14 @@ local function buildFightControls(S)
     a:Toggle({ Id = "af-beat", Name = "ชิงตีก่อนถ้าท่าเราเร็วกว่า", Default = true, Callback = function(v) cb.beatOn = v == true end })
     a:Toggle({ Id = "af-grab", Name = "จับล็อกอัตโนมัติ (สวนเตะ/เป้ามึน/เป้าเหนื่อย/การ์ดแน่น)", Default = true, Callback = function(v) cb.grabOn = v == true end })
     a:Toggle({ Id = "af-catch", Name = "จับขาเตะ (กด Grab ตอนเตะกลาง/ต่ำมาถึง) · ทดลอง", Default = true, Callback = function(v) cb.catchOn = v == true end })
+    a:Toggle({ Id = "af-checklow", Name = "เตะต่ำมา → กันต่ำ (เช็คเตะ) · ทดลอง", Default = true, Callback = function(v) cb.checkLow = v == true end })
+    a:Toggle({ Id = "af-guard", Name = "อ่านการ์ด/แผลของเป้า แล้วเลือกจุดตี", Default = true, Callback = function(v) cb.readGuard = v == true end })
     a:Toggle({ Id = "af-sig", Name = "ใช้ท่า Signature ที่ติดตั้ง (ปุ่ม R)", Default = true, Callback = function(v) cb.sigOn = v == true end })
     a:Toggle({ Id = "af-shove", Name = "โดนจับ → Shove หนีอัตโนมัติ", Default = true, Callback = function(v) cb.shoveOn = v == true end })
     a:Toggle({ Id = "af-ground", Name = "เป้าล้ม → ลงพื้นตาม", Default = false, Callback = function(v) cb.groundOn = v == true end })
     a:Dropdown({ Id = "af-style", Name = "ชุดท่า", Options = { STYLE_AUTO, STYLE_ARMS, STYLE_LEGS }, Default = cb.style, Callback = function(c) cb.style = c end })
     a:Dropdown({ Id = "af-mode", Name = "วิธีออกท่า", Desc = "กดปุ่มจริง = เกมเล่นแอนิเมชัน/ยิง Move+Strike เอง", Description = "กดปุ่มจริง = ฉีดปุ่มผ่าน TouchInput ของเกม (สำรอง keypress/mouse1click) เกมเล่นท่าและยิง Move เอง · ส่ง Remote = ยิงเอง", Options = { MODE_AUTO, MODE_INPUT, MODE_REMOTE }, Default = MODE_AUTO, Callback = function(c) cb.mode = MODE_MAP[c] or "auto" end })
-    a:Dropdown({ Id = "af-walk", Name = "วิธีเดินเข้าหา", Options = { MOVE_AUTO, "control", "humanoid", "moveto", "key" }, Default = MOVE_AUTO,
+    a:Dropdown({ Id = "af-walk", Name = "วิธีเดินเข้าหา", Options = { MOVE_AUTO, "stick", "stick2", "key", "push", "humanoid", "moveto", "control" }, Default = MOVE_AUTO,
         Callback = function(c) cb.moveMethod = (c == MOVE_AUTO) and "auto" or c MV.cur = cb.moveMethod ~= "auto" and cb.moveMethod or MV.cur X.key(nil) end })
     a:Dropdown({ Id = "af-part", Name = "ชิ้นส่วนเป้าหมาย (หมัด)", Options = COMBAT.parts, Default = cb.partName, Callback = function(c) cb.partName = c end })
     a:Toggle({ Id = "af-approach", Name = "เดินเข้าหาเมื่อไกล", Default = true, Callback = function(v) cb.approach = v == true end })
@@ -3092,6 +3250,7 @@ local function buildFightControls(S)
     a:Toggle({ Id = "af-hud", Name = "แสดงสถานะ + ตารางระยะบนจอ", Default = true, Callback = function(v) cb.hud = v == true setHud(cb.hud) end })
 
     local b = S("ปรับค่า AI (uncalibrated)", "Right")
+    b:Slider({ Id = "af-push", Name = "ความเร็ววิธีเดิน push (stud/s)", Min = 4, Max = 20, Step = 1, Default = 10, Callback = function(v) cb.pushSpeed = tonumber(v) or 10 end })
     b:Slider({ Id = "af-kick", Name = "โอกาสเลือกเตะ (เมื่อหมัดก็ถึง)", Min = 0, Max = 1, Step = 0.05, Default = 0.4, Callback = function(v) cb.kickShare = tonumber(v) or 0.4 end })
     b:Slider({ Id = "af-highkick", Name = "สัดส่วนเตะสูง (หัว)", Min = 0, Max = 1, Step = 0.05, Default = 0.4, Callback = function(v) cb.highKick = tonumber(v) or 0.4 end })
     b:Slider({ Id = "af-bodykick", Name = "สัดส่วนเตะลำตัว (ที่เหลือ = เตะขา)", Min = 0, Max = 1, Step = 0.05, Default = 0.25, Callback = function(v) cb.bodyKick = tonumber(v) or 0.25 end })
