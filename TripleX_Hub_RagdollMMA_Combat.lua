@@ -1,0 +1,3092 @@
+--[[
+    TripleX Hub | Ragdoll MMA (เกม "Combat" PlaceId 100580661895757) | Delta iOS  (v5)
+    UI = AstraUI ตัวเดียวกับ TripleX_29 / Hub Ragdoll MMA เดิม
+
+    v5: ออโต้ต่อสู้เขียนใหม่ — เลือกท่า (ต่อย/ตี/เตะ/เข่า) ตามระยะจริงจากสูตรของเกม (CombatConfig.Moves + Combat.FighterAnim),
+        กันเฉพาะท่าที่ถึงตัวเรา ถือเท่า Windup+Active, เป้าครอบคลุม Workspace.CareerTraining (ตัวที่ทำให้ v4 ขึ้น "ไม่มีเป้าในระยะ 5"),
+        โหมดกดปุ่มจริงแบบสคริปต์ 2K (keypress/mouse1click) หรือส่ง Remote, UI = AstraUI เดิม (ผู้ใช้สั่งไม่ใช้ Prism) · แก้ข้อต่อเป็น AnimationConstraint (ยังไม่เคยรันในเกม)
+    fix4: แก้ syntax error จริงของ v3 (เครื่องหมาย " ไม่ได้ escape ในสตริงการ์ด "แลกโค้ด" ทำให้ทั้งไฟล์คอมไพล์ไม่ผ่าน)
+    fix2: ตรวจ writefile ครั้งเดียวตอนเริ่ม (โฟลเดอร์ -> ชื่อไฟล์แบนที่ root -> คลิปบอร์ด) ไม่เขียนแคช/ไฟล์ซ้ำเมื่อเขียนไม่ได้
+    fix1: เพิ่มตัวแจ้งความผิดพลาดบนจอ + ตรวจที่ใส่ GUI หลายทาง + ห่อทั้งสคริปต์ด้วย xpcall (ยังไม่ได้รันจริง)
+
+    v3 เปลี่ยนจาก v2:
+      - Dump ซอร์ส: เขียนเป็นก้อน ๆ, ข้าม MeshData, ตรวจ decompile ที่คืนข้อความล้มเหลว, สำรองด้วยโครงโมดูล / getgc / bytecode (.luac), ปุ่มหยุด, ตัวกรองชื่อ
+      - ต่อสู้: Auto Block / Auto Strike ใช้รูปแบบ args จาก Spy.txt (ค่า speed/quality เป็นมัธยฐานจาก log ยังไม่ calibrate)
+      - Replay / Macro: จำ args ล่าสุดของ remote ทุกตัวแล้วยิงซ้ำ ใช้กับ Workout / Codes / Claim ที่ยังไม่รู้ความหมาย args
+      - ที่ยังไม่ทำ: ล็อก HP/Stamina (server คุม), Fell, backtake/reartake/lockstep/hooks/pummel/lift (รอ CombatModules_001.lua), ฝึก/Career, แมตช์/บอท/Rank, ร้าน/Pass
+      - v4 แท็บต่อสู้: เพิ่ม FightMode, Stance, Slip x4, GetUp (+Auto), Clinch, Takedown (ClinchShot), Drive, Release, Shove, Single, Slam, ลงพื้น, Taunt/Emote, ตัวอ่านค่า Stamina/Head/Rocked และบีบ speed ของ Strike ตาม CombatConfig (ยังไม่เคยรันในเกม)
+
+    ยังไม่เคยรันในเกมจริง ไฟล์ที่เขียนอยู่ในโฟลเดอร์ TripleX_CombatGame ของ executor
+]]
+
+print("[TripleX CG] fix4: ไฟล์ถูกรัน (บรรทัดแรกสุด)")
+
+local function __txPick()
+    local cands = {}
+    if typeof(gethui) == "function" then cands[#cands + 1] = function() return gethui() end end
+    if typeof(get_hidden_gui) == "function" then cands[#cands + 1] = function() return get_hidden_gui() end end
+    cands[#cands + 1] = function() return game:GetService("CoreGui") end
+    cands[#cands + 1] = function()
+        local lp = game:GetService("Players").LocalPlayer
+        return lp and lp:WaitForChild("PlayerGui", 5)
+    end
+    for _, f in ipairs(cands) do
+        local ok, c = pcall(f)
+        if ok and typeof(c) == "Instance" then
+            local probe = Instance.new("Folder")
+            local okp = pcall(function() probe.Parent = c end)
+            local good = okp and probe.Parent == c
+            pcall(function() probe:Destroy() end)
+            if good then return c end
+        end
+    end
+    return nil
+end
+
+local function __txNotice(msg, dur, bad)
+    if bad then warn("[TripleX CG] " .. tostring(msg)) else print("[TripleX CG] " .. tostring(msg)) end
+    pcall(function()
+        local c = __txPick()
+        if not c then return end
+        local sg = Instance.new("ScreenGui")
+        sg.Name = "TripleXBoot"
+        sg.ResetOnSpawn = false
+        sg.IgnoreGuiInset = true
+        sg.DisplayOrder = 2000001
+        local l = Instance.new("TextLabel")
+        l.Position = UDim2.fromOffset(12, 40)
+        l.Size = UDim2.new(1, -24, 0, 0)
+        l.AutomaticSize = Enum.AutomaticSize.Y
+        l.BackgroundColor3 = bad and Color3.fromRGB(60, 0, 0) or Color3.fromRGB(0, 40, 0)
+        l.BackgroundTransparency = 0.1
+        l.TextColor3 = Color3.new(1, 1, 1)
+        l.TextWrapped = true
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.Font = Enum.Font.Code
+        l.TextSize = 14
+        l.Text = "[TripleX CG] " .. tostring(msg)
+        l.Parent = sg
+        sg.Parent = c
+        task.delay(dur or 8, function() pcall(function() sg:Destroy() end) end)
+    end)
+end
+
+local __tx_ok, __tx_err = xpcall(function()
+
+local env = (typeof(getgenv) == "function" and getgenv()) or _G
+if type(env.__TripleXCG) == "function" then
+    pcall(env.__TripleXCG)
+    env.__TripleXCG = nil
+    task.wait(0.05)
+end
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+__txNotice("v3 fix4 เริ่มรัน กำลังโหลด UI ...", 6)
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ReplicatedFirst = game:GetService("ReplicatedFirst")
+local Lighting = game:GetService("Lighting")
+local HttpService = game:GetService("HttpService")
+local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
+
+local EXPECT_PLACE = 100580661895757
+local FOLDER = "TripleX_CombatGame"
+local ASTRA_URL = "https://gist.githubusercontent.com/arsyny1x/e07b2dc345cc8d8d4fc6094a836ba384/raw/0b3145982e6f4a428339ee2568ecc731f6211fbe/gistfile1.txt"
+local BG_ID = 88242004934268
+local ICON_ID = 92371931250593
+
+local alive = true
+local conns, cleanups = {}, {}
+local function track(c) conns[#conns + 1] = c return c end
+local wrapC = typeof(newcclosure) == "function" and newcclosure or function(f) return f end
+local getHiddenGui = typeof(gethui) == "function" and gethui or (typeof(get_hidden_gui) == "function" and get_hidden_gui or nil)
+local T0 = os.clock()
+
+----------------------------------------------------------------
+-- ไฟล์ / คลิปบอร์ด
+----------------------------------------------------------------
+local function ensureFolder()
+    pcall(function()
+        if typeof(isfolder) == "function" and typeof(makefolder) == "function" and not isfolder(FOLDER) then makefolder(FOLDER) end
+    end)
+end
+
+local lastFile, lastText = "-", ""
+
+-- ตรวจ writefile ครั้งเดียว: "folder" = เขียนใน TripleX_CombatGame/ ได้, "flat" = เขียนได้เฉพาะชื่อไฟล์ที่ root, "none" = เขียนไม่ได้เลย
+local fsMode
+local function probeFs()
+    if fsMode then return fsMode end
+    fsMode = "none"
+    if typeof(writefile) ~= "function" then return fsMode end
+    ensureFolder()
+    if pcall(writefile, FOLDER .. "/_probe.txt", "ok") then
+        fsMode = "folder"
+    elseif pcall(writefile, "TripleX_probe.txt", "ok") then
+        fsMode = "flat"
+    end
+    return fsMode
+end
+
+local function copyText(text)
+    if typeof(setclipboard) == "function" then setclipboard(text) return true end
+    if typeof(toclipboard) == "function" then toclipboard(text) return true end
+    return false
+end
+
+-- เขียนไฟล์; ถ้าเขียนไม่ได้และไม่ใช่งาน dump ซอร์สหลายไฟล์ ให้คัดลอกลงคลิปบอร์ดแทน
+local function writeOut(name, text)
+    local mode = probeFs()
+    local multi = name:find("^Source/") ~= nil
+    if mode ~= "none" then
+        local path = (mode == "folder") and (FOLDER .. "/" .. name) or ("TripleX_" .. (name:gsub("[/\\]", "_")))
+        local ok, err = pcall(writefile, path, text)
+        if ok then
+            lastFile, lastText = path, text
+            return true, path
+        end
+        lastText = text
+        if multi then return false, tostring(err) end
+    elseif multi then
+        lastText = text
+        return false, "executor เขียนไฟล์ไม่ได้ (writefile ใช้ไม่ได้)"
+    end
+    lastText = text
+    if copyText(text) then
+        lastFile = "(คลิปบอร์ด)"
+        return true, "คัดลอกลงคลิปบอร์ดแทน เพราะเขียนไฟล์ไม่ได้ (" .. #text .. " ตัวอักษร)"
+    end
+    return false, "เขียนไฟล์ไม่ได้ และไม่มีคลิปบอร์ด"
+end
+
+----------------------------------------------------------------
+-- โหลด AstraUI (เหมือน Hub Ragdoll MMA เดิม)
+----------------------------------------------------------------
+local function loadAstra()
+    if typeof(loadstring) ~= "function" then return nil, "executor ไม่มี loadstring" end
+    local cachePath = FOLDER .. "/astra_ui_cache.lua"
+    local src, why
+    local ok, res = pcall(game.HttpGet, game, ASTRA_URL)
+    if ok and type(res) == "string" and #res > 1000 then
+        src = res
+    else
+        why = "HttpGet ล้มเหลว: " .. tostring(ok and ("ได้ " .. type(res) .. (type(res) == "string" and (" ยาว " .. #res) or "")) or res)
+        local reqf = (typeof(request) == "function" and request) or (typeof(http_request) == "function" and http_request)
+            or (typeof(syn) == "table" and typeof(syn.request) == "function" and syn.request) or nil
+        if reqf then
+            local okr, r = pcall(reqf, { Url = ASTRA_URL, Method = "GET" })
+            if okr and type(r) == "table" and type(r.Body) == "string" and #r.Body > 1000 then src = r.Body end
+        end
+        if not src then
+            pcall(function()
+                if typeof(isfile) == "function" and typeof(readfile) == "function" and isfile(cachePath) then src = readfile(cachePath) end
+            end)
+            if not src then return nil, why .. " (และไม่มีแคชใน " .. cachePath .. ")" end
+        end
+    end
+    if src == res and probeFs() == "folder" then
+        pcall(writefile, cachePath, src)
+    end
+    local fn, cerr = loadstring(src)
+    if not fn then return nil, "loadstring คอมไพล์ AstraUI ไม่ผ่าน: " .. tostring(cerr) end
+    local ok2, lib = pcall(fn)
+    if not ok2 then return nil, "รัน AstraUI error: " .. tostring(lib) end
+    if lib == nil or lib == false then return nil, "AstraUI ไม่คืนค่า (ได้ " .. typeof(lib) .. ")" end
+    return lib
+end
+
+local AstraUI, astraErr = loadAstra()
+if not AstraUI then
+    __txNotice("โหลด AstraUI ไม่สำเร็จ: " .. tostring(astraErr), 60, true)
+    return
+end
+
+do
+    local origCreateWindow = AstraUI.CreateWindow
+    AstraUI.CreateWindow = function(self, config)
+        config = config or {}
+        local container = __txPick() or game:GetService("CoreGui")
+        config.Parent = container
+        local win = origCreateWindow(self, config)
+        if win and win._screenGui then
+            win._screenGui.DisplayOrder = math.random(100, 9999)
+            win._screenGui.Name = "MKN_" .. math.random(1000, 99999)
+            if win._screenGui.Parent ~= container then win._screenGui.Parent = container end
+        end
+        if _G and rawget and rawget(_G, "AstraUI") ~= nil then _G.AstraUI = nil end
+        if win and type(win._connect) == "function" then
+            local origConnect = win._connect
+            win._connect = function(wSelf, signal, callback, owner)
+                local safeCb = (type(callback) == "function") and wrapC(callback) or callback
+                return origConnect(wSelf, signal, safeCb, owner)
+            end
+        end
+        if win and type(win._fire) == "function" then
+            local origFire = win._fire
+            win._fire = function(wSelf, callback, label, ...)
+                local cb = callback
+                if type(callback) == "function" then
+                    cb = wrapC(function(...)
+                        if typeof(setthreadidentity) == "function" then
+                            pcall(setthreadidentity, 8)
+                        elseif typeof(setidentity) == "function" then
+                            pcall(setidentity, 8)
+                        end
+                        return callback(...)
+                    end)
+                end
+                return origFire(wSelf, cb, label, ...)
+            end
+        end
+        return win
+    end
+end
+
+local okWin, window = pcall(AstraUI.CreateWindow, AstraUI, {
+    Title = "TripleX",
+    Subtitle = "Ragdoll MMA (Combat)",
+    HeaderVersion = "3.0-fix4",
+    Size = UDim2.fromOffset(680, 430),
+    ToggleKey = Enum.KeyCode.RightShift,
+    Responsive = true,
+    Resizable = true,
+    Draggable = true,
+    Discord = {
+        Url = "https://shorturl.asia/bjhood",
+        Copy = function(url)
+            local link = url or "https://shorturl.asia/bjhood"
+            if typeof(setclipboard) == "function" then setclipboard(link)
+            elseif typeof(toclipboard) == "function" then toclipboard(link)
+            else error("Clipboard not supported") end
+        end,
+    },
+    Settings = {
+        Copy = function(text)
+            if typeof(setclipboard) == "function" then setclipboard(text)
+            elseif typeof(toclipboard) == "function" then toclipboard(text)
+            else error("Clipboard not supported") end
+        end,
+    },
+    Theme = { CornerRadius = 12 },
+    Localization = {
+        Locale = "th-TH",
+        Resolve = function(_, _, fallback) return fallback end,
+    },
+})
+if not okWin then
+    __txNotice("CreateWindow error: " .. tostring(window), 60, true)
+    return
+end
+if not window then
+    __txNotice("CreateWindow คืน nil", 60, true)
+    return
+end
+__txNotice("สร้างหน้าต่างสำเร็จ กำลังสร้างแท็บ ...", 5)
+
+local function notify(kind, title, content, dur)
+    if window._destroyed then return end
+    pcall(function()
+        window:Notify({ Type = kind or "Info", Title = title or "", Content = content or "", Duration = dur or 3 })
+    end)
+end
+
+-- พื้นหลังหน้าต่าง (รูปเดียวกับ TripleX_6)
+pcall(function()
+    local BG_IMAGE = "rbxassetid://" .. BG_ID
+    local hooked = setmetatable({}, { __mode = "k" })
+    local function apply(o)
+        if o.Image == BG_IMAGE then return end
+        local sz = o.AbsoluteSize
+        if sz.X * sz.Y < 40000 then return end
+        local has = o.Image ~= ""
+        if not has then
+            pcall(function() has = o.ImageContent.SourceType ~= Enum.ContentSourceType.None end)
+        end
+        if not has and o.Name ~= "Background" and o.Name ~= "Bg" then return end
+        o.Image = BG_IMAGE
+        o.ImageRectOffset = Vector2.zero
+        o.ImageRectSize = Vector2.zero
+        o.ScaleType = Enum.ScaleType.Stretch
+        o.ImageTransparency = math.min(o.ImageTransparency, 0.2)
+        pcall(function() o.ImageContent = Content.fromAssetId(BG_ID) end)
+    end
+    local function hook(o)
+        if hooked[o] or not (o:IsA("ImageLabel") or o:IsA("ImageButton")) then return end
+        hooked[o] = true
+        pcall(apply, o)
+        o:GetPropertyChangedSignal("Image"):Connect(function() pcall(apply, o) end)
+        o:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() pcall(apply, o) end)
+    end
+    local gui = window._screenGui
+    if gui then
+        track(gui.DescendantAdded:Connect(hook))
+        for _, o in ipairs(gui:GetDescendants()) do hook(o) end
+    end
+end)
+
+-- ปุ่มลอย (ลากได้ / กดเพื่อเปิดปิดหน้าต่าง)
+local floatGui
+pcall(function()
+    floatGui = Instance.new("ScreenGui")
+    floatGui.Name = "MKN_" .. math.random(1000, 99999)
+    floatGui.ResetOnSpawn = false
+    floatGui.IgnoreGuiInset = true
+    floatGui.DisplayOrder = 2000000
+    pcall(function() if typeof(syn) == "table" and syn.protect_gui then syn.protect_gui(floatGui) end end)
+    floatGui.Parent = __txPick() or game:GetService("CoreGui")
+
+    local btn = Instance.new("ImageButton")
+    btn.Name = "TripleXFloat"
+    btn.AutoButtonColor = false
+    btn.BackgroundTransparency = 1
+    btn.BorderSizePixel = 0
+    btn.Size = UDim2.fromOffset(58, 58)
+    btn.Position = UDim2.new(0, 12, 0.5, -29)
+    btn.Image = "rbxassetid://" .. ICON_ID
+    btn.ScaleType = Enum.ScaleType.Fit
+    btn.Parent = floatGui
+
+    local dragging, moved, dragStart, startPos = false, false, nil, nil
+    local function isPointer(i)
+        return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
+    end
+    track(btn.InputBegan:Connect(function(i)
+        if isPointer(i) then
+            dragging, moved = true, false
+            dragStart, startPos = i.Position, btn.Position
+        end
+    end))
+    track(UserInputService.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - dragStart
+            if d.Magnitude > 6 then moved = true end
+            if moved then
+                btn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+            end
+        end
+    end))
+    track(UserInputService.InputEnded:Connect(function(i)
+        if dragging and isPointer(i) then
+            dragging = false
+            if not moved and window._screenGui then
+                window._screenGui.Enabled = not window._screenGui.Enabled
+            end
+        end
+    end))
+end)
+
+----------------------------------------------------------------
+-- ตัวแปลงค่าเป็นข้อความ (ใช้ทั้ง Spy และ Dump) — กัน cycle / จำกัดความลึก
+----------------------------------------------------------------
+local MAXKEYS = 80
+
+local function sortedKeys(t)
+    local ks = {}
+    for k in pairs(t) do ks[#ks + 1] = k end
+    table.sort(ks, function(a, b)
+        local ta, tb = type(a), type(b)
+        if ta ~= tb then return ta < tb end
+        if ta == "number" or ta == "string" then return a < b end
+        return tostring(a) < tostring(b)
+    end)
+    return ks
+end
+
+local function keyStr(k)
+    if type(k) == "string" and k:match("^[%a_][%w_]*$") then return k end
+    return "[" .. (type(k) == "string" and string.format("%q", k) or tostring(k)) .. "]"
+end
+
+local function scalar(v)
+    local t = typeof(v)
+    if t == "string" then
+        local s = v
+        if #s > 160 then s = s:sub(1, 160) .. "..." end
+        return string.format("%q", s)
+    elseif t == "number" or t == "boolean" or t == "nil" then
+        return tostring(v)
+    elseif t == "function" then
+        return "<function>"
+    elseif t == "Instance" then
+        local ok, n = pcall(function() return v:GetFullName() end)
+        return "<" .. tostring(v.ClassName) .. ":" .. (ok and n or "?") .. ">"
+    end
+    return t .. ":" .. tostring(v)
+end
+
+-- บรรทัดเดียว (ใช้กับอาร์กิวเมนต์ remote)
+local function sline(v, depth, seen)
+    if type(v) ~= "table" then return scalar(v) end
+    if depth <= 0 or seen[v] then return "{...}" end
+    seen[v] = true
+    local parts, n = {}, 0
+    for _, k in ipairs(sortedKeys(v)) do
+        n += 1
+        if n > 12 then parts[#parts + 1] = "..." break end
+        parts[#parts + 1] = keyStr(k) .. "=" .. sline(v[k], depth - 1, seen)
+    end
+    seen[v] = nil
+    return "{" .. table.concat(parts, ", ") .. "}"
+end
+
+-- หลายบรรทัด (ใช้กับ Dump โมดูล)
+local function dumpValue(v, indent, depth, maxDepth, seen, out, prefix)
+    if type(v) == "table" then
+        if seen[v] then out[#out + 1] = indent .. prefix .. "<cycle>" return end
+        local ks = sortedKeys(v)
+        local idx
+        pcall(function()
+            local mt = getmetatable(v)
+            if type(mt) == "table" and type(rawget(mt, "__index")) == "table" and rawget(mt, "__index") ~= v then
+                idx = rawget(mt, "__index")
+            end
+        end)
+        if depth >= maxDepth then
+            out[#out + 1] = indent .. prefix .. "{ ... " .. #ks .. " keys }"
+            return
+        end
+        seen[v] = true
+        out[#out + 1] = indent .. prefix .. "{"
+        local n = 0
+        for _, k in ipairs(ks) do
+            n += 1
+            if n > MAXKEYS then
+                out[#out + 1] = indent .. "  ... (+" .. (#ks - MAXKEYS) .. " keys)"
+                break
+            end
+            dumpValue(v[k], indent .. "  ", depth + 1, maxDepth, seen, out, keyStr(k) .. " = ")
+        end
+        if idx then
+            dumpValue(idx, indent .. "  ", depth + 1, maxDepth, seen, out, "__index = ")
+        end
+        out[#out + 1] = indent .. "}"
+        seen[v] = nil
+    else
+        out[#out + 1] = indent .. prefix .. scalar(v)
+    end
+end
+
+----------------------------------------------------------------
+-- 1) Remote Spy (จับทุก remote: RemoteEvent / UnreliableRemoteEvent / RemoteFunction)
+----------------------------------------------------------------
+local spy = {
+    on = false, buf = {}, last = {}, suppressed = {},
+    watched = setmetatable({}, { __mode = "k" }),
+    counts = {}, -- [path] = { out = n, inn = n, cls = "RemoteEvent" }
+    rate = 0.2, include = {}, mute = {}, total = 0, autosave = false, lastSave = 0,
+    inbound = true, outbound = true, quiet = true, showCaller = true, watchedCount = 0,
+}
+local SPY_MAX = 800
+-- remote ที่ยิงถี่มาก (จากไฟล์ spy จริง: ScreenPos ทุก ~0.25-0.8 วิ) ให้ลดเสียงรบกวนเมื่อเปิด "ลดเสียงรบกวน"
+local NOISY = { screenpos = 1.0 }
+
+----------------------------------------------------------------
+-- ตัวจำการยิงขาออกล่าสุดของ remote ทุกตัว (ใช้กับแท็บ Replay / Macro) ทำงานตลอด ไม่ต้องเปิด Spy
+----------------------------------------------------------------
+local rec = { last = {}, order = {}, cap = 200 }
+local function recordOut(remote, args)
+    local okp, path = pcall(function() return remote:GetFullName() end)
+    if not okp then return end
+    local e = rec.last[path]
+    if not e then
+        if #rec.order >= rec.cap then return end
+        rec.order[#rec.order + 1] = path
+    end
+    rec.last[path] = { remote = remote, cls = remote.ClassName, args = args, srv = workspace:GetServerTimeNow(), n = (e and e.n or 0) + 1 }
+end
+
+local function parseList(s)
+    local t = {}
+    for part in string.gmatch(tostring(s or ""), "[^,]+") do
+        local p = part:gsub("^%s+", ""):gsub("%s+$", "")
+        if p ~= "" then t[#t + 1] = p:lower() end
+    end
+    return t
+end
+
+local function matchAny(list, name)
+    local n = name:lower()
+    for _, p in ipairs(list) do
+        if n:find(p, 1, true) then return true end
+    end
+    return false
+end
+
+local function remotePath(remote)
+    local ok, p = pcall(function() return remote:GetFullName() end)
+    return ok and p or tostring(remote)
+end
+
+local function spyLog(dir, remote, args, rets)
+    if not spy.on then return end
+    local okName, name = pcall(function() return remote.Name end)
+    if not okName then return end
+    local path = remotePath(remote)
+    local cls = "?"
+    pcall(function() cls = remote.ClassName end)
+
+    -- นับทุกครั้ง (ไม่ผ่านตัวกรอง) เพื่อให้แคตตาล็อกครบ
+    local c = spy.counts[path]
+    if not c then c = { out = 0, inn = 0, cls = cls } spy.counts[path] = c end
+    if dir == "->" then c.out += 1 else c.inn += 1 end
+
+    if dir == "->" and not spy.outbound then return end
+    if dir == "<-" and not spy.inbound then return end
+    if #spy.include > 0 and not matchAny(spy.include, name) then return end
+    if #spy.mute > 0 and matchAny(spy.mute, name) then return end
+
+    local key = dir .. path
+    local now = os.clock()
+    local rate = spy.rate
+    if spy.quiet and NOISY[name:lower()] then rate = math.max(rate, NOISY[name:lower()]) end
+    local lt = spy.last[key]
+    if lt and now - lt < rate then
+        spy.suppressed[key] = (spy.suppressed[key] or 0) + 1
+        return
+    end
+    spy.last[key] = now
+    local sup = spy.suppressed[key]
+    spy.suppressed[key] = nil
+
+    local parts = {}
+    for i = 1, args.n do
+        local ok, s = pcall(sline, args[i], 3, {})
+        parts[i] = ok and s or "<?>"
+    end
+    local tag = cls == "RemoteFunction" and " (RF)" or (cls == "UnreliableRemoteEvent" and " (URE)" or "")
+    local line = string.format("[%7.2f] %s %s%s(%s)", now - T0, dir, path, tag, table.concat(parts, ", "))
+    if rets then
+        local rp = {}
+        for i = 1, rets.n do
+            local ok, s = pcall(sline, rets[i], 3, {})
+            rp[i] = ok and s or "<?>"
+        end
+        line = line .. "  => " .. (rets.n == 0 and "(ไม่มีค่าคืน)" or table.concat(rp, ", "))
+    end
+    if spy.showCaller and dir == "->" and typeof(getcallingscript) == "function" then
+        local okc, cs = pcall(getcallingscript)
+        if okc and typeof(cs) == "Instance" then
+            local okn, cn = pcall(function() return cs:GetFullName() end)
+            if okn then line = line .. "  @" .. cn end
+        end
+    end
+    if sup then line = line .. "  [+" .. sup .. " ถูกกันถี่]" end
+    spy.buf[#spy.buf + 1] = line
+    spy.total += 1
+    if #spy.buf > SPY_MAX then table.remove(spy.buf, 1) end
+end
+
+local function isRemoteEvt(r)
+    local c = r.ClassName
+    return c == "RemoteEvent" or c == "UnreliableRemoteEvent"
+end
+
+local function watchRemote(r)
+    if spy.watched[r] then return end
+    if isRemoteEvt(r) then
+        spy.watched[r] = true
+        spy.watchedCount += 1
+        track(r.OnClientEvent:Connect(function(...)
+            if spy.on then spyLog("<-", r, table.pack(...)) end
+        end))
+    elseif r.ClassName == "RemoteFunction" then
+        spy.watched[r] = true
+        spy.watchedCount += 1
+        -- RemoteFunction ขาเข้า (OnClientInvoke) ยังไม่จับ: ไม่รู้ว่าเกมตั้ง callback ไว้หรือไม่
+    end
+end
+
+local spyScanned = false
+local function spyAttachInbound()
+    if spyScanned then return end
+    spyScanned = true
+    task.spawn(function()
+        local i = 0
+        for _, d in ipairs(game:GetDescendants()) do
+            i += 1
+            if i % 1500 == 0 then task.wait() end
+            pcall(watchRemote, d)
+        end
+        if typeof(getnilinstances) == "function" then
+            pcall(function()
+                for _, d in ipairs(getnilinstances()) do pcall(watchRemote, d) end
+            end)
+        end
+    end)
+    track(game.DescendantAdded:Connect(function(d) pcall(watchRemote, d) end))
+end
+
+-- ขาออก: hook __namecall ครั้งเดียวต่อเซสชัน (re-execute แค่เปลี่ยนฟังก์ชันปลายทาง)
+local hookAvailable = typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "function"
+env.__TripleXCG_out = function(remote, args, rets) pcall(recordOut, remote, args) spyLog("->", remote, args, rets) end
+if hookAvailable and not env.__TripleXCG_hooked then
+    local ok = pcall(function()
+        local old
+        old = hookmetamethod(game, "__namecall", wrapC(function(self, ...)
+            local m = getnamecallmethod()
+            if (m == "FireServer" or m == "InvokeServer") and typeof(self) == "Instance"
+                and not (typeof(checkcaller) == "function" and checkcaller()) then
+                local f = env.__TripleXCG_out
+                if f then
+                    if m == "FireServer" then
+                        pcall(f, self, table.pack(...))
+                    else
+                        local args = table.pack(...)
+                        local rets = table.pack(old(self, ...))
+                        pcall(f, self, args, rets)
+                        return table.unpack(rets, 1, rets.n)
+                    end
+                end
+                if typeof(setnamecallmethod) == "function" then pcall(setnamecallmethod, m) end
+            end
+            return old(self, ...)
+        end))
+    end)
+    if ok then env.__TripleXCG_hooked = true end
+end
+
+local function spyText(n)
+    local s = math.max(1, #spy.buf - (n or #spy.buf) + 1)
+    local out = {}
+    for i = s, #spy.buf do out[#out + 1] = spy.buf[i] end
+    return table.concat(out, "\n")
+end
+
+-- แคตตาล็อก: remote ทุกตัวในเกม + จำนวนครั้งที่เห็น (รวมตัวที่ยังไม่เคยถูกเรียก)
+local function spyCatalog()
+    local rows, seen = {}, {}
+    for path, c in pairs(spy.counts) do
+        seen[path] = true
+        rows[#rows + 1] = { path = path, cls = c.cls, out = c.out, inn = c.inn }
+    end
+    for _, d in ipairs(game:GetDescendants()) do
+        local c = d.ClassName
+        if c == "RemoteEvent" or c == "UnreliableRemoteEvent" or c == "RemoteFunction" then
+            local p = d:GetFullName()
+            if not seen[p] then
+                seen[p] = true
+                rows[#rows + 1] = { path = p, cls = c, out = 0, inn = 0 }
+            end
+        end
+    end
+    table.sort(rows, function(a, b)
+        if (a.out + a.inn) ~= (b.out + b.inn) then return (a.out + a.inn) > (b.out + b.inn) end
+        return a.path < b.path
+    end)
+    local out = { "# แคตตาล็อก Remote  (เวลา " .. os.date("%Y-%m-%d %H:%M:%S") .. ")", "# คอลัมน์: ขาออก ขาเข้า ชนิด เส้นทาง   (0/0 = ยังไม่เคยเห็นขณะ Spy เปิด)" }
+    for _, r in ipairs(rows) do
+        out[#out + 1] = string.format("%6d %6d  %-22s %s", r.out, r.inn, r.cls, r.path)
+    end
+    out[#out + 1] = "# รวม " .. #rows .. " remote"
+    return table.concat(out, "\n"), #rows
+end
+
+
+----------------------------------------------------------------
+-- 2) Dump
+----------------------------------------------------------------
+local function combatFolder()
+    return ReplicatedStorage:FindFirstChild("Combat")
+end
+
+local function moduleNames()
+    local names = {}
+    local cf = combatFolder()
+    if cf then
+        for _, c in ipairs(cf:GetChildren()) do
+            if c:IsA("ModuleScript") then names[#names + 1] = c.Name end
+        end
+        table.sort(names)
+    end
+    if #names == 0 then names[1] = "(ไม่พบ ReplicatedStorage.Combat)" end
+    return names
+end
+
+local PRESET = {
+    "CombatConfig", "MatchConfig", "FightRules", "Strikes", "TrainingRules", "Workout", "Ground", "Grapple",
+    "Footwork", "HitQuality", "Controls", "KeyBinds", "Referee", "Codes", "PerkRolls", "Tumbles", "FallTrace",
+    "Ranked", "Poses", "PhysicsBody",
+}
+
+local function requireSafe(inst)
+    local ok, res = pcall(require, inst)
+    if ok then return true, res end
+    return false, tostring(res)
+end
+
+local function dumpRemotes()
+    local out = { "# Remotes / Bindables / ValueObjects  (เวลา " .. os.date("%Y-%m-%d %H:%M:%S") .. ")", "# PlaceId " .. tostring(game.PlaceId) }
+    local n = 0
+    for _, root in ipairs({ ReplicatedStorage, ReplicatedFirst }) do
+        for _, d in ipairs(root:GetDescendants()) do
+            local c = d.ClassName
+            if c == "RemoteEvent" or c == "UnreliableRemoteEvent" or c == "RemoteFunction" or c == "BindableEvent" or c == "BindableFunction" then
+                n += 1
+                out[#out + 1] = string.format("%-16s %s", c, d:GetFullName())
+            elseif d:IsA("ValueBase") then
+                local okv, v = pcall(function() return d.Value end)
+                n += 1
+                out[#out + 1] = string.format("%-16s %s = %s", c, d:GetFullName(), okv and scalar(v) or "?")
+            end
+        end
+    end
+    out[#out + 1] = "# รวม " .. n .. " รายการ"
+    return writeOut("Remotes.txt", table.concat(out, "\n"))
+end
+
+local function dumpModules(names, maxDepth, title)
+    local cf = combatFolder()
+    if not cf then return false, "ไม่พบ ReplicatedStorage.Combat" end
+    local out = { "# " .. title .. "  (เวลา " .. os.date("%Y-%m-%d %H:%M:%S") .. ", depth " .. maxDepth .. ", สูงสุด " .. MAXKEYS .. " key/ตาราง)" }
+    local found = 0
+    for _, name in ipairs(names) do
+        local inst = cf:FindFirstChild(name)
+        if inst and inst:IsA("ModuleScript") then
+            found += 1
+            local ok, res = requireSafe(inst)
+            out[#out + 1] = ""
+            out[#out + 1] = "=== Combat." .. name .. "  [" .. (ok and typeof(res) or "require ล้มเหลว") .. "]"
+            if ok then
+                dumpValue(res, "", 0, maxDepth, {}, out, "")
+            else
+                out[#out + 1] = "  error: " .. tostring(res)
+            end
+            task.wait()
+        end
+    end
+    if found == 0 then return false, "ไม่พบโมดูลที่ระบุ" end
+    return writeOut("Modules.txt", table.concat(out, "\n"))
+end
+
+-- ดัชนีย่อ: ทุกโมดูล แสดงเฉพาะ key + ชนิด (หา hp/stamina/ฟังก์ชันหลักได้เร็ว)
+local function dumpIndex()
+    local cf = combatFolder()
+    if not cf then return false, "ไม่พบ ReplicatedStorage.Combat" end
+    local out = { "# ดัชนีโมดูล Combat  (เวลา " .. os.date("%Y-%m-%d %H:%M:%S") .. ")" }
+    for _, name in ipairs(moduleNames()) do
+        local inst = cf:FindFirstChild(name)
+        if inst and inst:IsA("ModuleScript") then
+            local ok, res = requireSafe(inst)
+            if ok and type(res) == "table" then
+                local parts = {}
+                for _, k in ipairs(sortedKeys(res)) do
+                    local v = res[k]
+                    local tv = type(v)
+                    local mark = tv == "function" and "()" or (tv == "table" and "{}" or "")
+                    parts[#parts + 1] = tostring(k) .. mark
+                    if #parts >= 120 then parts[#parts + 1] = "..." break end
+                end
+                out[#out + 1] = name .. ": " .. table.concat(parts, " ")
+            else
+                out[#out + 1] = name .. ": " .. (ok and ("<" .. typeof(res) .. ">") or ("require ล้มเหลว: " .. tostring(res)))
+            end
+            task.wait()
+        end
+    end
+    return writeOut("ModuleIndex.txt", table.concat(out, "\n"))
+end
+
+local function walkTree(inst, depth, maxDepth, out, indent, cap)
+    local kids = inst:GetChildren()
+    local n = 0
+    for _, k in ipairs(kids) do
+        if #out >= cap then return end
+        n += 1
+        if n > 40 then
+            out[#out + 1] = indent .. "... (+" .. (#kids - 40) .. " รายการ)"
+            break
+        end
+        out[#out + 1] = indent .. k.Name .. "  [" .. k.ClassName .. "]"
+        if depth < maxDepth and k.ClassName ~= "Terrain" and k.ClassName ~= "Camera" then
+            walkTree(k, depth + 1, maxDepth, out, indent .. "  ", cap)
+        end
+    end
+end
+
+local function dumpWorkspace(maxDepth)
+    local out = { "# Workspace  (เวลา " .. os.date("%Y-%m-%d %H:%M:%S") .. ", depth " .. maxDepth .. ")" }
+    walkTree(workspace, 1, maxDepth, out, "  ", 6000)
+    if #out >= 6000 then out[#out + 1] = "# ตัดที่ 6000 บรรทัด (ลด depth ถ้าต้องการให้ครบ)" end
+    return writeOut("Workspace.txt", table.concat(out, "\n"))
+end
+
+local function attrLines(inst, label, out)
+    local ok, a = pcall(function() return inst:GetAttributes() end)
+    if not ok then return end
+    local ks = sortedKeys(a)
+    out[#out + 1] = "-- " .. label .. " attributes (" .. #ks .. ")"
+    for _, k in ipairs(ks) do out[#out + 1] = "  " .. tostring(k) .. " = " .. scalar(a[k]) end
+end
+
+local function dumpPlayer()
+    local out = { "# ผู้เล่น / GUI  (เวลา " .. os.date("%Y-%m-%d %H:%M:%S") .. ")" }
+    out[#out + 1] = "PlaceId=" .. game.PlaceId .. "  JobId=" .. tostring(game.JobId) .. "  Players=" .. #Players:GetPlayers()
+    attrLines(player, "LocalPlayer", out)
+    attrLines(ReplicatedStorage, "ReplicatedStorage", out)
+    attrLines(workspace, "Workspace", out)
+    local ch = player.Character
+    if ch then
+        attrLines(ch, "Character", out)
+        local hum = ch:FindFirstChildOfClass("Humanoid")
+        if hum then
+            out[#out + 1] = string.format("Humanoid: Health=%s/%s WalkSpeed=%s JumpPower=%s", tostring(hum.Health), tostring(hum.MaxHealth), tostring(hum.WalkSpeed), tostring(hum.JumpPower))
+        end
+        local hrp = ch:FindFirstChild("HumanoidRootPart")
+        if hrp then out[#out + 1] = "Root: " .. tostring(hrp.Position) end
+    else
+        out[#out + 1] = "(ยังไม่มี Character)"
+    end
+    local ls = player:FindFirstChild("leaderstats")
+    if ls then
+        out[#out + 1] = "-- leaderstats"
+        for _, v in ipairs(ls:GetChildren()) do
+            local okv, val = pcall(function() return v.Value end)
+            out[#out + 1] = "  " .. v.Name .. " = " .. (okv and scalar(val) or "?")
+        end
+    end
+    local pg = player:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        out[#out + 1] = "-- PlayerGui"
+        for _, g in ipairs(pg:GetChildren()) do
+            local en = ""
+            pcall(function() if g:IsA("ScreenGui") then en = "  Enabled=" .. tostring(g.Enabled) end end)
+            out[#out + 1] = "  " .. g.Name .. "  [" .. g.ClassName .. "]" .. en
+            if #out < 800 then
+                for _, c in ipairs(g:GetChildren()) do
+                    out[#out + 1] = "      " .. c.Name .. "  [" .. c.ClassName .. "]"
+                end
+            end
+        end
+    end
+    return writeOut("Player.txt", table.concat(out, "\n"))
+end
+----------------------------------------------------------------
+-- 2b) Dump ซอร์สสคริปต์ (decompile) + โครงฟังก์ชันของโมดูล
+----------------------------------------------------------------
+local CAP = {
+    decompile = typeof(decompile) == "function",
+    bytecode = typeof(getscriptbytecode) == "function",
+    getscripts = typeof(getscripts) == "function",
+    loaded = typeof(getloadedmodules) == "function",
+    getconstants = (typeof(debug) == "table" and typeof(debug.getconstants) == "function") or typeof(getconstants) == "function",
+    getprotos = (typeof(debug) == "table" and typeof(debug.getprotos) == "function") or typeof(getprotos) == "function",
+    getupvalues = (typeof(debug) == "table" and typeof(debug.getupvalues) == "function") or typeof(getupvalues) == "function",
+    getgc = typeof(getgc) == "function",
+}
+
+local function isCodeInst(d)
+    local c = d.ClassName
+    return c == "LocalScript" or c == "ModuleScript" or c == "Script"
+end
+
+local srcOpt = {
+    split = false, structFallback = true, timeout = 12, progress = "",
+    skipMesh = true, bytecode = true, useGc = false, filter = {}, running = false,
+}
+
+local function fullNameOf(inst)
+    local ok, n = pcall(function() return inst:GetFullName() end)
+    return ok and n or tostring(inst)
+end
+
+local function trim(s)
+    return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function ensureDir(dir)
+    pcall(function()
+        if typeof(isfolder) == "function" and typeof(makefolder) == "function" and not isfolder(dir) then makefolder(dir) end
+    end)
+end
+
+-- MeshData คือโมดูลข้อมูลโพลิกอนจำนวนมาก (ทำให้ไฟล์ Source ของ ReplicatedStorage ใหญ่ ~15MB) ข้ามเป็นค่าเริ่มต้น
+local function collect(root, list, seen)
+    for _, d in ipairs(root:GetDescendants()) do
+        if isCodeInst(d) and not seen[d] then
+            if not (srcOpt.skipMesh and fullNameOf(d):find(".MeshData.", 1, true)) then
+                seen[d] = true
+                list[#list + 1] = d
+            end
+        end
+    end
+end
+
+local function safeName(path)
+    return (path:gsub("[^%w%._%-]", "_"):sub(1, 150))
+end
+
+-- decompile พร้อม timeout กันค้าง
+local function tryDecompile(inst, timeout)
+    if not CAP.decompile then return nil, "executor ไม่มี decompile" end
+    local done, res, err = false, nil, nil
+    task.spawn(function()
+        local ok, r = pcall(decompile, inst)
+        if ok then res = r else err = tostring(r) end
+        done = true
+    end)
+    local t0 = os.clock()
+    while not done and os.clock() - t0 < (timeout or 12) do task.wait(0.05) end
+    if not done then return nil, "decompile หมดเวลา" end
+    if err then return nil, err end
+    if type(res) ~= "string" or res == "" then return nil, "decompile ได้ค่าว่าง" end
+    -- executor บางตัวคืนข้อความแจ้งล้มเหลวเป็นสตริงปกติ: ถือว่าไม่ได้ซอร์ส
+    local head = res:sub(1, 200):lower()
+    if #res < 24 or head:find("failed to decompile", 1, true) or head:find("decompilation failed", 1, true)
+        or head:find("decompile error", 1, true) or head:find("unable to decompile", 1, true) then
+        return nil, "decompile คืนข้อความล้มเหลว: " .. res:sub(1, 80)
+    end
+    return res
+end
+
+-- ข้อมูลฟังก์ชันเมื่อไม่มีซอร์ส: บรรทัด ชื่อ จำนวนพารามิเตอร์ และสตริงค่าคงที่
+local function fnInfo(f)
+    local parts = {}
+    local ok2, _, l, n = pcall(debug.info, f, "sln")
+    if ok2 then parts[#parts + 1] = "line=" .. tostring(l) .. (n and n ~= "" and (" name=" .. tostring(n)) or "") end
+    local ok3, np = pcall(debug.info, f, "a")
+    if ok3 and np then parts[#parts + 1] = "params=" .. tostring(np) end
+    local gc = (typeof(debug) == "table" and debug.getconstants) or getconstants
+    if gc then
+        local ok4, cs = pcall(gc, f)
+        if ok4 and type(cs) == "table" then
+            local strs = {}
+            for _, v in pairs(cs) do
+                if type(v) == "string" and #v > 1 and #v < 60 then strs[#strs + 1] = string.format("%q", v) end
+                if #strs >= 30 then break end
+            end
+            if #strs > 0 then parts[#parts + 1] = "const={" .. table.concat(strs, ",") .. "}" end
+        end
+    end
+    return table.concat(parts, " ")
+end
+
+-- โครงของโมดูลเมื่อ decompile ไม่ได้ (ใช้ได้กับ ModuleScript เท่านั้น)
+local function structureOf(inst)
+    local ok, res = pcall(require, inst)
+    if not ok then return "-- require ล้มเหลว: " .. tostring(res) end
+    local out = { "-- (โครงโมดูล จาก require; ไม่ใช่ซอร์สจริง)  type=" .. typeof(res) }
+    if type(res) == "table" then
+        local n = 0
+        for _, k in ipairs(sortedKeys(res)) do
+            n += 1
+            if n > 150 then out[#out + 1] = "-- ... ตัดที่ 150 key" break end
+            local v = res[k]
+            if type(v) == "function" then
+                out[#out + 1] = keyStr(k) .. " = function  -- " .. fnInfo(v)
+            elseif type(v) == "table" then
+                out[#out + 1] = keyStr(k) .. " = { ... " .. #sortedKeys(v) .. " keys }"
+            else
+                out[#out + 1] = keyStr(k) .. " = " .. scalar(v)
+            end
+        end
+    elseif type(res) == "function" then
+        out[#out + 1] = "function  -- " .. fnInfo(res)
+    else
+        out[#out + 1] = scalar(res)
+    end
+    return table.concat(out, "\n")
+end
+
+-- ดัชนีฟังก์ชันใน memory แยกตามสคริปต์เจ้าของ (ใช้เมื่อเปิด "ใช้ getgc" เท่านั้น: หนักบนมือถือ)
+local gcIndex = nil
+local function buildGcIndex()
+    gcIndex = {}
+    if not CAP.getgc then return end
+    local okg, all = pcall(getgc, false)
+    if not okg or type(all) ~= "table" then return end
+    for i, f in ipairs(all) do
+        if i % 4000 == 0 then task.wait() end
+        if type(f) == "function" then
+            local skip = false
+            if typeof(isexecutorclosure) == "function" then
+                local okx, isx = pcall(isexecutorclosure, f)
+                skip = okx and isx == true
+            end
+            if not skip then
+                local oke, s = pcall(function() return getfenv(f).script end)
+                if oke and typeof(s) == "Instance" then
+                    local l = gcIndex[s]
+                    if not l then l = {} gcIndex[s] = l end
+                    if #l < 300 then l[#l + 1] = f end
+                end
+            end
+        end
+    end
+end
+
+local function gcStructure(inst)
+    local fns = gcIndex and gcIndex[inst]
+    if not fns or #fns == 0 then return nil end
+    local out = { "-- (โครงจากฟังก์ชันใน memory ผ่าน getgc ไม่ใช่ซอร์สจริง) ฟังก์ชัน " .. #fns }
+    for i, f in ipairs(fns) do out[#out + 1] = ("fn#%d  -- %s"):format(i, fnInfo(f)) end
+    return table.concat(out, "\n")
+end
+
+-- เมื่อ decompile ไม่ได้: โครงโมดูล / getgc / (ไม่มีอะไรเลย = fail)
+local function fallbackText(inst, err)
+    local parts = { "-- decompile: " .. tostring(err) }
+    if inst.ClassName == "ModuleScript" and srcOpt.structFallback then
+        parts[#parts + 1] = structureOf(inst)
+    end
+    if srcOpt.useGc then
+        local g = gcStructure(inst)
+        if g then parts[#parts + 1] = g end
+    end
+    return table.concat(parts, "\n"), (#parts > 1) and "struct" or "fail"
+end
+
+-- bytecode ดิบ (.luac) ไว้ถอดนอกเกมด้วยเครื่องมือภายนอก เมื่อ decompile ของ executor ใช้ไม่ได้
+local function exportBytecode(inst, path)
+    if typeof(getscriptbytecode) ~= "function" then return false, "executor ไม่มี getscriptbytecode" end
+    if probeFs() ~= "folder" then return false, "เขียนไฟล์ในโฟลเดอร์ไม่ได้" end
+    local ok, bc = pcall(getscriptbytecode, inst)
+    if not ok or type(bc) ~= "string" or #bc == 0 then return false, tostring(bc) end
+    ensureFolder()
+    ensureDir(FOLDER .. "/Source")
+    ensureDir(FOLDER .. "/Source/bytecode")
+    local file = FOLDER .. "/Source/bytecode/" .. safeName(path) .. ".luac"
+    local ok2, err = pcall(writefile, file, bc)
+    if not ok2 then return false, tostring(err) end
+    return true, file
+end
+
+local SRC_SCOPES = {
+    "Combat modules (ReplicatedStorage.Combat)",
+    "ReplicatedStorage ทั้งหมด",
+    "PlayerScripts (StarterPlayerScripts ที่รันอยู่)",
+    "PlayerScripts เฉพาะที่เกี่ยวกับต่อสู้/เมนู/ร้าน (คีย์เวิร์ด)",
+    "PlayerGui + Backpack",
+    "Workspace (สคริปต์ฝั่ง client เท่านั้น)",
+    "ทุกสคริปต์ที่ executor เห็น (getscripts + getloadedmodules)",
+}
+local SRC_KEYS = { "CombatModules", "ReplicatedStorage", "PlayerScripts", "PlayerScriptsKeyword", "PlayerGui", "Workspace", "AllScripts" }
+-- ชื่อสคริปต์ PlayerScripts ที่เห็นใน Spy.txt: FighterController, TouchControls, ScreenPos (ที่เหลือเป็นคีย์เวิร์ดกว้าง ๆ ตามชื่อ remote/โมดูลของเกม)
+local SRC_KEYWORDS = {
+    "fighter", "touch", "control", "combat", "strike", "block", "grapple", "ground", "workout", "train", "career",
+    "coach", "store", "shop", "perk", "pass", "code", "playtime", "bout", "match", "rank", "league", "spar",
+    "bag", "gym", "emote", "walkout", "screenpos", "input", "hud",
+}
+
+local function scopeIndex(scope)
+    for i, s in ipairs(SRC_SCOPES) do if s == scope then return i end end
+    return 1
+end
+
+local function scopeList(scope)
+    local list, seen = {}, {}
+    local idx = scopeIndex(scope)
+    if idx == 1 then
+        local cf = combatFolder()
+        if cf then collect(cf, list, seen) end
+    elseif idx == 2 then
+        collect(ReplicatedStorage, list, seen)
+        collect(ReplicatedFirst, list, seen)
+    elseif idx == 3 or idx == 4 then
+        local ps = player:FindFirstChild("PlayerScripts") or player:WaitForChild("PlayerScripts", 3)
+        if ps then collect(ps, list, seen) end
+        if #list == 0 then
+            -- สำรอง: ต้นฉบับใน StarterPlayerScripts (ถ้า client มองเห็น)
+            local sp = game:GetService("StarterPlayer"):FindFirstChild("StarterPlayerScripts")
+            if sp then collect(sp, list, seen) end
+        end
+    elseif idx == 5 then
+        local pg = player:FindFirstChildOfClass("PlayerGui")
+        if pg then collect(pg, list, seen) end
+        local bp = player:FindFirstChildOfClass("Backpack")
+        if bp then collect(bp, list, seen) end
+        if player.Character then collect(player.Character, list, seen) end
+    elseif idx == 6 then
+        collect(workspace, list, seen)
+    else
+        local function add(s)
+            if typeof(s) == "Instance" and not seen[s] and not (srcOpt.skipMesh and fullNameOf(s):find(".MeshData.", 1, true)) then
+                seen[s] = true
+                list[#list + 1] = s
+            end
+        end
+        if CAP.getscripts then pcall(function() for _, s in ipairs(getscripts()) do add(s) end end) end
+        if CAP.loaded then pcall(function() for _, s in ipairs(getloadedmodules()) do add(s) end end) end
+        if typeof(getnilinstances) == "function" then
+            pcall(function() for _, s in ipairs(getnilinstances()) do if isCodeInst(s) then add(s) end end end)
+        end
+        collect(game, list, seen)
+    end
+    -- ตัวกรองชื่อ: ถ้าผู้ใช้พิมพ์ใช้ของผู้ใช้ ไม่งั้นขอบเขตคีย์เวิร์ดใช้ชุดคีย์เวิร์ดมาตรฐาน
+    local words = srcOpt.filter
+    if #words == 0 and idx == 4 then words = SRC_KEYWORDS end
+    if #words > 0 then
+        local kept = {}
+        for _, inst in ipairs(list) do
+            if matchAny(words, fullNameOf(inst)) then kept[#kept + 1] = inst end
+        end
+        list = kept
+    end
+    table.sort(list, function(a, b) return fullNameOf(a) < fullNameOf(b) end)
+    return list
+end
+
+-- ตัวเขียนไฟล์แบบแบ่งก้อน (~900KB ต่อไฟล์) กันกินแรมและกันไฟล์ใหญ่เกินจนเขียนไม่สำเร็จบนมือถือ
+local function newSink(key)
+    local s = { n = 0, buf = {}, size = 0, files = {} }
+    function s:flush()
+        if #self.buf == 0 then return true end
+        self.n += 1
+        local name = ("Source/%s_%03d.lua"):format(key, self.n)
+        local ok, msg = writeOut(name, table.concat(self.buf))
+        self.buf, self.size = {}, 0
+        if ok then self.files[#self.files + 1] = msg end
+        return ok, msg
+    end
+    function s:add(text)
+        self.buf[#self.buf + 1] = text
+        self.size += #text
+        if self.size >= 900000 then return self:flush() end
+        return true
+    end
+    return s
+end
+
+local function dumpSource(scope)
+    if srcOpt.running then return false, "กำลัง dump อยู่" end
+    srcOpt.running = true
+    gcIndex = nil
+    local okRun, a, b = pcall(function()
+        local list = scopeList(scope)
+        if #list == 0 then
+            return false, "ไม่พบสคริปต์ในขอบเขต/ตัวกรองนี้ (PlayerScripts=" .. tostring(player:FindFirstChild("PlayerScripts") ~= nil) .. ")"
+        end
+        if probeFs() == "none" then return false, "executor เขียนไฟล์ไม่ได้ (writefile ใช้ไม่ได้) dump ซอร์สหลายไฟล์ไม่ได้ ใช้ \"Dump สคริปต์นี้\" ทีละตัวแล้วคัดลอกแทน" end
+        ensureFolder()
+        ensureDir(FOLDER .. "/Source")
+        local key = SRC_KEYS[scopeIndex(scope)]
+        if srcOpt.useGc then
+            srcOpt.progress = "สร้างดัชนี getgc ..."
+            buildGcIndex()
+        end
+        local sink = newSink(key)
+        local index = { "# ดัชนี  " .. scope }
+        local failed = {}
+        local nSrc, nStruct, nFail, nServer, nBc = 0, 0, 0, 0, 0
+        local header = "-- Source dump: " .. scope .. "\n-- เวลา " .. os.date("%Y-%m-%d %H:%M:%S") .. "  สคริปต์ " .. #list
+            .. " ตัว\n-- decompile=" .. tostring(CAP.decompile) .. " (ผล decompile ไม่ใช่ซอร์สต้นฉบับ)"
+        if not srcOpt.split then sink:add(header) end
+        local aborted = false
+        for i, inst in ipairs(list) do
+            if not srcOpt.running then aborted = true break end
+            local path = fullNameOf(inst)
+            srcOpt.progress = ("%s  %d/%d  %s"):format(key, i, #list, inst.Name)
+            local text, how
+            local src, err = tryDecompile(inst, srcOpt.timeout)
+            if src then
+                text, how = src, "decompile"
+            elseif inst.ClassName == "Script" then
+                text, how = "-- ไม่มีซอร์ส (" .. tostring(err) .. ")", "none"
+            else
+                text, how = fallbackText(inst, err)
+            end
+            local bcNote = ""
+            if how ~= "decompile" and how ~= "none" and srcOpt.bytecode then
+                local okb, info = exportBytecode(inst, path)
+                if okb then nBc += 1 bcNote = " bytecode=" .. info else bcNote = " bytecode-ไม่ได้:" .. tostring(info) end
+                text = text .. "\n-- " .. bcNote
+            end
+            if how == "decompile" then nSrc += 1
+            elseif how == "struct" then nStruct += 1
+            elseif how == "none" then nServer += 1
+            else nFail += 1 end
+            if how ~= "decompile" then failed[#failed + 1] = path .. "  (" .. tostring(err) .. ")" end
+            index[#index + 1] = ("%-9s %-12s %s%s"):format(how, inst.ClassName, path, bcNote)
+            local block = "\n\n-- ===== " .. path .. " [" .. inst.ClassName .. "] (" .. how .. ") =====\n" .. text
+            if srcOpt.split then
+                local okw, msg = writeOut("Source/" .. safeName(path) .. ".lua", "-- " .. path .. " [" .. inst.ClassName .. "] (" .. how .. ")\n" .. text)
+                if not okw then return false, "เขียนไฟล์ไม่สำเร็จ: " .. tostring(msg) end
+            else
+                local okw, msg = sink:add(block)
+                if not okw then return false, "เขียนไฟล์ไม่สำเร็จ: " .. tostring(msg) end
+            end
+            if i % 3 == 0 then task.wait() end
+        end
+        if not srcOpt.split then
+            local okf, msg = sink:flush()
+            if not okf then return false, "เขียนไฟล์ไม่สำเร็จ: " .. tostring(msg) end
+        end
+        local summary = ("decompile ได้ %d | เหลือแค่โครง %d | ไม่ได้ %d | Script ฝั่ง server %d | bytecode เซฟ %d | รวม %d%s"):format(
+            nSrc, nStruct, nFail, nServer, nBc, #list, aborted and " | หยุดกลางทาง" or "")
+        local okI = writeOut("SourceIndex_" .. key .. ".txt", summary .. "\n" .. table.concat(index, "\n")
+            .. (#failed > 0 and ("\n\n# ที่ไม่ได้ซอร์สจริง\n" .. table.concat(failed, "\n")) or ""))
+        if not okI then return false, "เขียนดัชนีไม่สำเร็จ" end
+        if srcOpt.split then return true, "โฟลเดอร์ " .. FOLDER .. "/Source (" .. summary .. ")" end
+        return true, table.concat(sink.files, ", ") .. " (" .. summary .. ")"
+    end)
+    srcOpt.running = false
+    srcOpt.progress = ""
+    if not okRun then return false, tostring(a) end
+    return a, b
+end
+
+local function resolvePath(p)
+    p = trim(p)
+    if p == "" then return nil end
+    local segs = {}
+    for seg in string.gmatch(p, "[^%.]+") do segs[#segs + 1] = seg end
+    local cur = (segs[1] == "PlayerScripts" or segs[1] == "PlayerGui") and player or game
+    for _, seg in ipairs(segs) do
+        cur = cur and cur:FindFirstChild(seg)
+        if not cur then return nil end
+    end
+    return cur
+end
+
+-- ซอร์สสคริปต์เดี่ยวตามเส้นทาง เช่น ReplicatedStorage.Combat.Strikes หรือ PlayerScripts.FighterController
+local function dumpOneScript(path)
+    local inst = resolvePath(path)
+    if not inst or inst == game or not isCodeInst(inst) then
+        return false, "ไม่พบสคริปต์ตามเส้นทางนี้ (พิมพ์ เช่น PlayerScripts.FighterController หรือ ReplicatedStorage.Combat.Strikes)"
+    end
+    local full = fullNameOf(inst)
+    local src, err = tryDecompile(inst, srcOpt.timeout)
+    local text
+    if src then
+        text = "-- " .. full .. " (decompile)\n" .. src
+    else
+        local fb, how = fallbackText(inst, err)
+        text = "-- " .. full .. " (" .. how .. ")\n" .. fb
+        if srcOpt.bytecode and inst.ClassName ~= "Script" then
+            local okb, info = exportBytecode(inst, full)
+            text = text .. "\n-- bytecode: " .. (okb and info or ("ไม่ได้: " .. tostring(info)))
+        end
+        if how == "fail" and not (srcOpt.bytecode and CAP.bytecode) then
+            return false, tostring(err)
+        end
+    end
+    return writeOut("Script_" .. safeName(full):sub(1, 80) .. ".lua", text)
+end
+
+----------------------------------------------------------------
+-- 3) ภาพ & FPS (ฝั่งเรา คืนค่าได้)
+----------------------------------------------------------------
+local FXC = {
+    ParticleEmitter = true, Trail = true, Beam = true, Smoke = true, Fire = true, Sparkles = true,
+    PointLight = true, SpotLight = true, SurfaceLight = true,
+}
+local POST = { BlurEffect = true, BloomEffect = true, SunRaysEffect = true, DepthOfFieldEffect = true }
+
+local fx = { on = false, saved = setmetatable({}, { __mode = "k" }), busy = false, post = false, postSaved = setmetatable({}, { __mode = "k" }), shadows = nil, count = 0 }
+
+local function fxSweep()
+    if fx.busy then return end
+    fx.busy = true
+    local i = 0
+    for _, d in ipairs(workspace:GetDescendants()) do
+        i += 1
+        if i % 800 == 0 then task.wait() end
+        if FXC[d.ClassName] then
+            local ok, en = pcall(function() return d.Enabled end)
+            if ok and en == true then
+                fx.saved[d] = true
+                fx.count += 1
+                pcall(function() d.Enabled = false end)
+            end
+        end
+    end
+    fx.busy = false
+end
+
+local function fxRestore()
+    for d in pairs(fx.saved) do
+        if d.Parent then pcall(function() d.Enabled = true end) end
+    end
+    table.clear(fx.saved)
+    fx.count = 0
+end
+
+local function postApply(on)
+    if on then
+        for _, e in ipairs(Lighting:GetChildren()) do
+            if POST[e.ClassName] and e.Enabled then
+                fx.postSaved[e] = true
+                e.Enabled = false
+            end
+        end
+        if fx.shadows == nil then fx.shadows = Lighting.GlobalShadows end
+        Lighting.GlobalShadows = false
+    else
+        for e in pairs(fx.postSaved) do
+            if e.Parent then pcall(function() e.Enabled = true end) end
+        end
+        table.clear(fx.postSaved)
+        if fx.shadows ~= nil then
+            Lighting.GlobalShadows = fx.shadows
+            fx.shadows = nil
+        end
+    end
+end
+
+----------------------------------------------------------------
+-- 4) Anti-AFK
+----------------------------------------------------------------
+local afk = { on = false }
+track(player.Idled:Connect(function()
+    if not afk.on then return end
+    pcall(function()
+        local vu = game:GetService("VirtualUser")
+        vu:CaptureController()
+        vu:ClickButton2(Vector2.new())
+    end)
+end))
+
+----------------------------------------------------------------
+-- UI  (หมวดซ้ายมือ: ภาพรวม / ใช้งานได้ตอนนี้ / ยังทำไม่ได้ / Interface)
+----------------------------------------------------------------
+pcall(function() window:Search({ Placeholder = "Search", Icon = "search" }) end)
+
+local CAT_OV, CAT_OK, CAT_NO, CAT_IF = "ภาพรวม", "ใช้งานได้ตอนนี้", "ยังทำไม่ได้ (รอข้อมูล)", "Interface"
+local T = {
+    overview = window:Tab({ Id = "overview", Name = "ภาพรวม", Category = CAT_OV, Icon = "house" }),
+    spy = window:Tab({ Id = "spy", Name = "Remote Spy", Category = CAT_OK, Icon = "activity" }),
+    dump = window:Tab({ Id = "dump", Name = "Dump ข้อมูลเกม", Category = CAT_OK, Icon = "briefcase" }),
+    src = window:Tab({ Id = "src", Name = "Dump ซอร์สสคริปต์", Category = CAT_OK, Icon = "code" }),
+    visual = window:Tab({ Id = "visual", Name = "ภาพ & FPS", Category = CAT_OK, Icon = "sparkles" }),
+    fight = window:Tab({ Id = "fight", Name = "ต่อสู้", Category = CAT_OK, Icon = "shield-alert" }),
+    replay = window:Tab({ Id = "replay", Name = "Replay / Macro", Category = CAT_OK, Icon = "rotate-ccw" }),
+    train = window:Tab({ Id = "no-train", Name = "ฝึก / Career", Category = CAT_NO, Icon = "trophy" }),
+    match = window:Tab({ Id = "no-match", Name = "แมตช์ / บอท / Rank", Category = CAT_NO, Icon = "navigation" }),
+    shop = window:Tab({ Id = "no-shop", Name = "ร้าน / Pass / โค้ด", Category = CAT_NO, Icon = "shopping-bag" }),
+    prefs = window:Tab({ Id = "settings", Name = "Preferences", Category = CAT_IF, Icon = "settings" }),
+}
+
+-- ===== ภาพรวม =====
+local placeOk = game.PlaceId == EXPECT_PLACE
+local cardPlace = T.overview:Card({ Title = "เกม", Value = placeOk and "ตรงกับ Combat" or "PlaceId ไม่ตรง", Description = "คาดหวัง " .. EXPECT_PLACE .. " / ตอนนี้ " .. game.PlaceId, Accent = placeOk and "Green" or "None", Icon = "shield-alert" })
+local cardSpy = T.overview:Card({ Title = "Remote Spy", Value = "ปิด", Description = "บรรทัดใน buffer / remote ที่ดักอยู่", Accent = "None", Icon = "activity" })
+local cardHook = T.overview:Card({ Title = "ดักขาออก (FireServer/InvokeServer)", Value = hookAvailable and (env.__TripleXCG_hooked and "พร้อม" or "hook ล้มเหลว") or "executor ไม่รองรับ", Description = "ต้องมี hookmetamethod + getnamecallmethod", Accent = (hookAvailable and env.__TripleXCG_hooked) and "Green" or "None", Icon = "zap" })
+local cardDec = T.overview:Card({ Title = "Dump ซอร์ส (decompile)", Value = CAP.decompile and "พร้อม" or "ไม่มี decompile", Description = CAP.decompile and "ได้ซอร์สจาก decompile" or "จะได้แค่โครงโมดูล (key + ชื่อฟังก์ชัน + ค่าคงที่)", Accent = CAP.decompile and "Green" or "None", Icon = "code" })
+local cardFile = T.overview:Card({ Title = "ไฟล์ล่าสุด", Value = "-", Description = "โฟลเดอร์ " .. FOLDER, Icon = "save" })
+
+local secInfo = T.overview:Section({ Name = "สถานะรวม", Side = "Left", Icon = "briefcase" })
+secInfo:Paragraph({
+    Title = "ใช้งานได้ตอนนี้",
+    Content = "Remote Spy / Dump ข้อมูลเกม / Dump ซอร์สสคริปต์ (v3) / ลดภาพเพิ่ม FPS / Anti-AFK / ต่อสู้ (Auto Block/Strike, Slip, Clinch, Takedown, Drive, GetUp, Stance, Taunt ยังไม่ทดสอบในเกม) / Replay Macro",
+})
+secInfo:Paragraph({
+    Title = "ยังทำไม่ได้",
+    Content = "กอด/Takedown, HP/Stamina, ฝึก/Career, แมตช์/บอท/Rank, ร้าน/Pass/โค้ด: ดูแท็บในหมวด \"ยังทำไม่ได้\" แต่ละการ์ดบอกว่าขาดข้อมูลอะไร ตัวที่ไม่มีซอร์สหรือตัวอย่าง args ใช้แท็บ Replay / Macro ยิงซ้ำการเรียกจริงที่ทำมือ 1 ครั้งได้",
+})
+secInfo:Paragraph({
+    Title = "ความสามารถ executor ที่ตรวจเจอ",
+    Content = ("decompile=%s  getscriptbytecode=%s  getscripts=%s  getloadedmodules=%s\nconstants=%s  protos=%s  upvalues=%s  getgc=%s\nhookmetamethod=%s  getcallingscript=%s  getnilinstances=%s"):format(
+        tostring(CAP.decompile), tostring(CAP.bytecode), tostring(CAP.getscripts), tostring(CAP.loaded),
+        tostring(CAP.getconstants), tostring(CAP.getprotos), tostring(CAP.getupvalues), tostring(CAP.getgc),
+        tostring(hookAvailable), tostring(typeof(getcallingscript) == "function"), tostring(typeof(getnilinstances) == "function")),
+})
+local secLive = T.overview:Section({ Name = "สถานะสด", Side = "Right", Icon = "navigation" })
+local liveP = secLive:Paragraph({ Title = "ตอนนี้", Content = "..." })
+
+-- ===== Remote Spy =====
+local secSpy = T.spy:Section({ Name = "ควบคุม", Side = "Left", Icon = "activity" })
+secSpy:Toggle({
+    Id = "spy-on", Name = "เปิด Remote Spy", Description = "ดักทุก RemoteEvent / UnreliableRemoteEvent / RemoteFunction ในเกม (buffer ล่าสุด " .. SPY_MAX .. " บรรทัด)", Default = false,
+    Callback = function(v)
+        spy.on = v == true
+        if spy.on then
+            spyAttachInbound()
+            if not hookAvailable then notify("Warning", "Spy", "จับได้เฉพาะขาเข้า (ไม่มี hookmetamethod)", 4) end
+        end
+    end,
+})
+secSpy:Toggle({ Id = "spy-in", Name = "ขาเข้า (server → client)", Default = true, Callback = function(v) spy.inbound = v == true end })
+secSpy:Toggle({ Id = "spy-out", Name = "ขาออก (client → server)", Default = true, Callback = function(v) spy.outbound = v == true end })
+secSpy:Toggle({ Id = "spy-quiet", Name = "ลดเสียงรบกวน ScreenPos (1 ครั้ง/วินาที)", Description = "ScreenPos ยิงทุก ~0.3 วิ ถ้าปิดจะเต็ม buffer เร็ว (จำนวนครั้งยังนับครบในแคตตาล็อก)", Default = true, Callback = function(v) spy.quiet = v == true end })
+secSpy:Toggle({ Id = "spy-caller", Name = "แสดงสคริปต์ที่ยิง (@path)", Description = "ต้องมี getcallingscript ใช้ชี้ว่าสคริปต์ไหนควร decompile", Default = true, Callback = function(v) spy.showCaller = v == true end })
+secSpy:Slider({ Id = "spy-rate", Name = "กันถี่ (วินาทีต่อ remote)", Description = "บันทึกซ้ำ remote เดิมไม่เกิน 1 ครั้งต่อช่วงนี้ 0 = บันทึกทุกครั้ง", Min = 0, Max = 1, Step = 0.05, Default = 0.2, Callback = function(v) spy.rate = tonumber(v) or 0.2 end })
+secSpy:Input({ Id = "spy-include", Name = "เฉพาะชื่อ (คั่นด้วย ,)", Placeholder = "เช่น strike,block", Default = "", Callback = function(v) spy.include = parseList(v) end })
+secSpy:Input({ Id = "spy-mute", Name = "ซ่อนชื่อ (คั่นด้วย ,)", Placeholder = "เช่น screenpos", Default = "", Callback = function(v) spy.mute = parseList(v) end })
+
+local secSpyOut = T.spy:Section({ Name = "ผลลัพธ์", Side = "Right", Icon = "save" })
+secSpyOut:Button({
+    Name = "เซฟ log เป็นไฟล์", Icon = "save",
+    Callback = function()
+        if #spy.buf == 0 then return notify("Warning", "Spy", "ยังไม่มี log", 3) end
+        local ok, msg = writeOut("Spy.txt", spyText())
+        notify(ok and "Success" or "Error", "Spy", ok and ("เซฟแล้ว " .. msg) or msg, 4)
+    end,
+})
+secSpyOut:Button({
+    Name = "เซฟแคตตาล็อก remote (ทุกตัว + จำนวนครั้ง)", Icon = "save",
+    Callback = function()
+        local ok, text, n = pcall(spyCatalog)
+        if not ok then return notify("Error", "Spy", tostring(text), 4) end
+        local ok2, msg = writeOut("RemoteCatalog.txt", text)
+        notify(ok2 and "Success" or "Error", "Spy", ok2 and ("เซฟแล้ว " .. msg .. " (" .. n .. " remote)") or msg, 4)
+    end,
+})
+secSpyOut:Button({
+    Name = "คัดลอก 40 บรรทัดล่าสุด", Icon = "rotate-ccw",
+    Callback = function()
+        if #spy.buf == 0 then return notify("Warning", "Spy", "ยังไม่มี log", 3) end
+        local ok = copyText(spyText(40))
+        notify(ok and "Success" or "Error", "Spy", ok and "คัดลอกแล้ว" or "executor ไม่รองรับคลิปบอร์ด", 3)
+    end,
+})
+secSpyOut:Button({
+    Name = "ล้าง buffer", Icon = "rotate-ccw",
+    Callback = function()
+        table.clear(spy.buf)
+        table.clear(spy.last)
+        table.clear(spy.suppressed)
+        spy.total = 0
+        notify("Info", "Spy", "ล้างแล้ว", 2)
+    end,
+})
+secSpyOut:Toggle({ Id = "spy-autosave", Name = "เซฟไฟล์อัตโนมัติ (ทุก 10 วิ)", Description = "เขียนทับ Spy.txt ขณะ Spy เปิดอยู่", Default = false, Callback = function(v) spy.autosave = v == true end })
+secSpyOut:Paragraph({
+    Title = "ขอบเขตที่ดักได้ / ไม่ได้",
+    Content = "ดักได้: FireServer, InvokeServer (พร้อมค่าที่ server ส่งกลับ), OnClientEvent ของ RemoteEvent และ UnreliableRemoteEvent ทุกตัวที่ทั้งเกม รวมที่เพิ่มทีหลัง\nยังไม่ดัก: OnClientInvoke (server เรียก RemoteFunction ฝั่งเรา), การเรียก FireServer แบบ remote.FireServer(remote, ...) ที่ไม่ผ่าน namecall, และ remote ที่ executor เองเป็นคนยิง",
+})
+secSpyOut:Paragraph({
+    Title = "วิธีเก็บข้อมูลให้ครบ",
+    Content = "เปิด Spy แล้วทำทีละอย่าง: ต่อย 1 หมัด, กันหมัด, โดนต่อย, กอด/Takedown, เริ่มซ้อมกับบอท, เข้าแมตช์, แลกโค้ด, สปิน Perk 1 ครั้ง จากนั้นเซฟ log + แคตตาล็อก แล้วส่งไฟล์มา",
+})
+
+-- ===== Dump ข้อมูลเกม =====
+local dumpBusy = false
+local function runDump(label, fn)
+    if dumpBusy then return notify("Warning", "Dump", "กำลัง dump อยู่ รอให้เสร็จก่อน", 3) end
+    dumpBusy = true
+    notify("Info", "Dump", "เริ่ม " .. label .. "...", 2)
+    task.spawn(function()
+        local ok, a, b = pcall(fn)
+        dumpBusy = false
+        if not ok then return notify("Error", "Dump", tostring(a), 5) end
+        notify(a and "Success" or "Error", "Dump", a and ("เสร็จ → " .. tostring(b)) or tostring(b), 6)
+    end)
+end
+
+local secD1 = T.dump:Section({ Name = "โครงสร้างเกม", Side = "Left", Icon = "briefcase" })
+secD1:Button({ Name = "Dump Remote ทั้งหมด (รายชื่อ + ValueObject)", Icon = "briefcase", Callback = function() runDump("Remotes", dumpRemotes) end })
+secD1:Button({ Name = "Dump ข้อมูลผู้เล่น / GUI / Attributes", Icon = "briefcase", Callback = function() runDump("ผู้เล่น", dumpPlayer) end })
+local wsDepth = 3
+secD1:Slider({ Id = "dump-wsdepth", Name = "ความลึก Workspace", Min = 1, Max = 6, Step = 1, Default = 3, Callback = function(v) wsDepth = math.floor(tonumber(v) or 3) end })
+secD1:Button({ Name = "Dump Workspace", Icon = "briefcase", Callback = function() runDump("Workspace", function() return dumpWorkspace(wsDepth) end) end })
+secD1:Paragraph({
+    Title = "เก็บตอนอยู่ในแมตช์",
+    Content = "กด Dump ข้อมูลผู้เล่นตอนกำลังต่อสู้ จะเห็น Attribute ของ Character (HP/Stamina ถ้าเกมเก็บไว้ที่นั่น)",
+})
+
+local secD2 = T.dump:Section({ Name = "ค่าในโมดูล ReplicatedStorage.Combat", Side = "Right", Icon = "sparkles" })
+local modOptions = moduleNames()
+local modPick = modOptions[1]
+local modDepth = 4
+secD2:Button({ Name = "ดัชนีย่อทุกโมดูล (key + ชนิด)", Icon = "briefcase", Callback = function() runDump("ดัชนีโมดูล", dumpIndex) end })
+secD2:Button({ Name = "Dump ชุด Config หลัก (ละเอียด)", Icon = "briefcase", Callback = function() runDump("Config หลัก", function() return dumpModules(PRESET, modDepth, "ชุด Config หลัก") end) end })
+secD2:Dropdown({ Id = "dump-mod", Name = "เลือกโมดูล", Description = "ดึงรายชื่อจาก Combat ตอนโหลดสคริปต์", Options = modOptions, Default = modPick, Callback = function(c) modPick = c end })
+secD2:Slider({ Id = "dump-moddepth", Name = "ความลึกตาราง", Min = 1, Max = 6, Step = 1, Default = 4, Callback = function(v) modDepth = math.floor(tonumber(v) or 4) end })
+secD2:Button({ Name = "Dump โมดูลที่เลือก", Icon = "briefcase", Callback = function() runDump("โมดูล " .. tostring(modPick), function() return dumpModules({ modPick }, modDepth, "โมดูล " .. tostring(modPick)) end) end })
+secD2:Button({
+    Name = "คัดลอกไฟล์ล่าสุดที่ dump/เซฟ", Icon = "rotate-ccw",
+    Callback = function()
+        if lastText == "" then return notify("Warning", "คัดลอก", "ยังไม่มีไฟล์", 3) end
+        local ok = copyText(lastText)
+        notify(ok and "Success" or "Error", "คัดลอก", ok and (lastFile .. " (" .. #lastText .. " ตัวอักษร)") or "executor ไม่รองรับคลิปบอร์ด", 4)
+    end,
+})
+secD2:Paragraph({
+    Title = "หมายเหตุ",
+    Content = "Dump แบบนี้ require โมดูลแล้วอ่านค่า ถ้าโมดูลไหน require ล้มเหลวจะบันทึก error แทน ค่า function ขึ้นเป็น <function> (ไม่เห็นโค้ด) ถ้าต้องการโค้ดให้ใช้แท็บ Dump ซอร์สสคริปต์",
+})
+
+-- ===== Dump ซอร์สสคริปต์ =====
+local srcScope = SRC_SCOPES[3]
+local secS1 = T.src:Section({ Name = "Dump ทีละขอบเขต", Side = "Left", Icon = "code" })
+secS1:Dropdown({ Id = "src-scope", Name = "ขอบเขตสคริปต์", Description = "PlayerScripts คือที่ที่ FighterController / TouchControls อยู่ (ยังไม่เคยได้ซอร์สจากไฟล์ที่ส่งมา ReplicatedStorage ได้ครบแล้ว)", Options = SRC_SCOPES, Default = srcScope, Callback = function(c) srcScope = c end })
+secS1:Input({ Id = "src-filter", Name = "กรองชื่อสคริปต์ (คั่นด้วย ,)", Description = "ว่าง = ทั้งขอบเขต (ขอบเขตแบบคีย์เวิร์ดใช้ชุดคีย์เวิร์ดมาตรฐานของสคริปต์นี้)", Placeholder = "เช่น fighter,touch", Default = "", Callback = function(v) srcOpt.filter = parseList(v) end })
+secS1:Toggle({ Id = "src-split", Name = "แยกไฟล์ละสคริปต์", Description = "เปิด: ไฟล์ละตัวใน TripleX_CombatGame/Source ปิด: รวมแล้วตัดเป็นก้อนละ ~900KB (กันเขียนไฟล์ใหญ่ไม่สำเร็จ)", Default = false, Callback = function(v) srcOpt.split = v == true end })
+secS1:Toggle({ Id = "src-skipmesh", Name = "ข้าม FighterRig.MeshData", Description = "โมดูลข้อมูลโพลิกอนล้วน ๆ ไม่มีลอจิก (เป็นตัวทำให้ไฟล์ ReplicatedStorage ใหญ่ ~15MB)", Default = true, Callback = function(v) srcOpt.skipMesh = v == true end })
+secS1:Toggle({ Id = "src-struct", Name = "ถ้า decompile ไม่ได้ ให้ดึงโครงโมดูลแทน", Description = "ใช้ require แล้วไล่ key / ชื่อฟังก์ชัน / ค่าคงที่ (เฉพาะ ModuleScript)", Default = true, Callback = function(v) srcOpt.structFallback = v == true end })
+secS1:Toggle({ Id = "src-bytecode", Name = "ถ้าไม่ได้ซอร์ส ให้เซฟ bytecode (.luac)", Description = "ไว้ถอดนอกเกมด้วยเครื่องมือภายนอก ใช้ได้เมื่อ executor มี getscriptbytecode (ไฟล์อยู่ใน Source/bytecode)", Default = true, Callback = function(v) srcOpt.bytecode = v == true end })
+secS1:Toggle({ Id = "src-gc", Name = "ใช้ getgc ดึงโครงฟังก์ชันของ LocalScript", Description = "หนักบนมือถือ เปิดเฉพาะเมื่อ decompile ใช้ไม่ได้และต้องการโครงของ LocalScript", Default = false, Callback = function(v) srcOpt.useGc = v == true end })
+secS1:Slider({ Id = "src-timeout", Name = "หมดเวลาต่อสคริปต์ (วินาที)", Min = 3, Max = 30, Step = 1, Default = 12, Callback = function(v) srcOpt.timeout = tonumber(v) or 12 end })
+secS1:Button({ Name = "เริ่ม Dump ขอบเขตที่เลือก", Icon = "code", Callback = function() local sc = srcScope runDump("ซอร์ส: " .. sc, function() return dumpSource(sc) end) end })
+secS1:Button({ Name = "หยุด Dump", Icon = "rotate-ccw", Callback = function() srcOpt.running = false notify("Info", "Dump", "สั่งหยุดแล้ว จะหยุดหลังสคริปต์ปัจจุบัน", 3) end })
+secS1:Paragraph({
+    Title = "ข้อจำกัด",
+    Content = "Script ที่รันฝั่ง server (เช่น Workspace.CageDamage) client อ่านซอร์สไม่ได้ ซอร์สที่ได้เป็นผล decompile ของ executor ชื่อตัวแปรอาจเพี้ยน ถ้า decompile ใช้ไม่ได้จะเหลือโครง/ bytecode ดูสรุปจำนวนใน SourceIndex_*.txt และรายการที่ไม่ได้ซอร์สท้ายไฟล์",
+})
+
+local secS2 = T.src:Section({ Name = "สคริปต์เดี่ยว / สถานะ", Side = "Right", Icon = "briefcase" })
+local onePath = ""
+secS2:Input({ Id = "src-onepath", Name = "เส้นทางสคริปต์", Placeholder = "PlayerScripts.FighterController", Default = "", Callback = function(v) onePath = tostring(v or "") end })
+secS2:Button({ Name = "Dump สคริปต์นี้", Icon = "code", Callback = function() local p = onePath runDump("สคริปต์ " .. p, function() return dumpOneScript(p) end) end })
+local srcProg = secS2:Paragraph({ Title = "ความคืบหน้า", Content = "ยังไม่เริ่ม" })
+secS2:Button({
+    Name = "คัดลอกไฟล์ล่าสุด", Icon = "rotate-ccw",
+    Callback = function()
+        if lastText == "" then return notify("Warning", "คัดลอก", "ยังไม่มีไฟล์", 3) end
+        local ok = copyText(lastText)
+        notify(ok and "Success" or "Error", "คัดลอก", ok and (lastFile .. " (" .. #lastText .. " ตัวอักษร)") or "executor ไม่รองรับคลิปบอร์ด", 4)
+    end,
+})
+
+-- ===== ภาพ & FPS =====
+local secFx = T.visual:Section({ Name = "เพิ่ม FPS (ฝั่งเรา)", Side = "Left", Icon = "activity" })
+secFx:Toggle({
+    Id = "fx-particles", Name = "ปิดพาร์ติเคิล/ไฟ/Trail/Beam ใน Workspace", Description = "สแกนซ้ำทุก 3 วิ ปิดแล้วคืนค่าที่เราปิดไว้", Default = false,
+    Callback = function(v)
+        fx.on = v == true
+        if fx.on then task.spawn(fxSweep) else task.spawn(fxRestore) end
+    end,
+})
+secFx:Toggle({
+    Id = "fx-post", Name = "ปิด Blur/Bloom/SunRays/DOF + เงาโลก", Description = "คืนค่าเดิมเมื่อปิดสวิตช์", Default = false,
+    Callback = function(v)
+        fx.post = v == true
+        postApply(fx.post)
+    end,
+})
+local secUtil = T.visual:Section({ Name = "ทั่วไป", Side = "Right", Icon = "navigation" })
+secUtil:Toggle({ Id = "anti-afk", Name = "Anti-AFK", Description = "กันโดนเตะเมื่อไม่ขยับ", Default = false, Callback = function(v) afk.on = v == true end })
+
+----------------------------------------------------------------
+-- 5) ต่อสู้อัตโนมัติ (v5): เลือกท่า / กัน / เดินเข้า ตามระยะ
+--  ที่มาของทุกค่า (ตามได้):
+--   [Spy.txt 2026-11-26]  args ของ Move / Strike / Block (เหมือน v4) และเป้า Workspace.CareerTraining.Partner
+--   [ซอร์ส ReplicatedStorage]  CombatConfig.Moves (Arm/Leg/Path/Range/Reach/StepIn/Coil/Windup/Active/Recover/Stamina),
+--        CombatConfig.stepReach, CombatConfig.Keys (ปุ่มดีฟอลต์), CombatConfig.LockOnRange = 18, CombatConfig.HitReach = 2.7
+--        สูตรระยะจาก Combat.FighterAnim / Combat.Strikes.armLengths:
+--          แขน: ระยะ = (ต้นแขน + ปลายแขน) * (Range + Reach) วัดจาก UpperTorso (เมื่อ Coil > 0.3) หรือไหล่
+--          ขา : ระยะ = (Thigh + Shin) * 0.9 (Round) | 0.45 (Knee) | 1.05 (Wheel) | 0.95 (อื่น ๆ) วัดจากสะโพก
+--          ก้าวเข้า (lunge) = StepIn * stepReach
+--   [สคริปต์ 2K ของผู้ใช้]  โฟลเดอร์เป้า, การกดปุ่ม keypress / virtualinput / mouse1click, เดินเข้าหาด้วย Humanoid:Move, หมุนกล้อง, UI Prism
+--  ยังไม่เคยรันในเกม: ตัวเลข uncalibrated ทุกตัวติดป้ายไว้ที่สไลเดอร์
+----------------------------------------------------------------
+-- ตัวแปรที่ส่วนอื่นของไฟล์ใช้ (5b / ลูปหลัก / unload) ประกาศไว้นอกบล็อก ส่วนที่เหลือเป็น local ในบล็อก do (กันชนขีดจำกัด 200 local ของฟังก์ชัน)
+local COMBAT, cb, CR, validVec, myRoot, fightState, pullToward, candidateModels, fireBlock, ensureCombat, combatShutdown, cardCombat, cardHits
+do
+COMBAT = {
+    remotesPath = { "Combat", "Remotes" },
+    deadStates = { Down = true, KO = true },
+    -- AIFighters / BoutBots: v4 · CareerTraining: Spy.txt (Workspace.CareerTraining.Partner) · ComparisonDummies: สคริปต์ 2K
+    botFolders = { "AIFighters", "BoutBots", "CareerTraining", "ComparisonDummies" },
+    parts = { "Head", "UpperTorso", "LowerTorso" },
+}
+
+local STYLE_AUTO, STYLE_ARMS, STYLE_LEGS = "อัตโนมัติตามระยะ", "ต่อย (แขน) เท่านั้น", "เตะ/เข่า เท่านั้น"
+local MODE_AUTO, MODE_INPUT, MODE_REMOTE = "อัตโนมัติ (กดปุ่มจริงก่อน)", "กดปุ่มจริง", "ส่ง Remote"
+
+cb = {
+    blockOn = false, strikeOn = false,
+    hold = 0.35,           -- ใช้เมื่ออ่าน Windup/Active ของท่าที่โจมตีมาไม่ได้ (v4: log เห็นกดค้าง 0.25-0.65)
+    speed = 17.7, quality = 0.79, -- มัธยฐานจาก Spy เก่า uncalibrated ใช้เฉพาะโหมด Remote
+    partName = "Head",
+    players = true, bots = true,
+    blocking = false, blockUntil = 0, busy = false,
+    status = "ปิด", sent = { move = 0, strike = 0, block = 0, input = 0 },
+    hit = { total = 0, a3true = 0, a3false = 0 },
+    wired = false,
+    -- ตั้งค่า Auto Fight (uncalibrated ทั้งหมด)
+    mode = "auto", style = STYLE_AUTO,
+    lungeShare = 0.5,      -- ออกท่าเมื่อขาดระยะไม่เกินสัดส่วนนี้ของ "ก้าวเข้า" (StepIn) ของท่านั้น
+    closeFrac = 0.55,      -- ถือว่า "ประชิด" เมื่อระยะ <= สัดส่วนนี้ของระยะแขน (เลือก อัปเปอร์คัต/ฮุก/เข่า)
+    chase = nil,           -- nil = ใช้ CombatConfig.LockOnRange
+    blockGap = 3,          -- กันเมื่อท่าที่เล็งมา "ถึงตัวเรา" หรือขาดไม่เกินค่านี้ (stud)
+    interval = 0.15, delayAdj = 0,
+    approach = true, face = true, saveStamina = true, autoFightMode = true, autoLock = false, hud = true,
+}
+CR = {}
+local AF = { data = nil, dataErr = nil, seen = {}, nextAt = 0, last = nil, report = "-", moveDir = nil, fmSent = false, lastLock = 0, rows = {} }
+
+-- ----- ตัวช่วยพื้นฐาน -----
+local function resolveCombat()
+    local f = ReplicatedStorage
+    for _, seg in ipairs(COMBAT.remotesPath) do f = f and f:FindFirstChild(seg) end
+    if not f then return false, "ไม่พบ ReplicatedStorage.Combat.Remotes" end
+    for _, n in ipairs({ "Move", "Strike", "Block", "HitFx" }) do
+        local r = f:FindFirstChild(n)
+        if not (r and r:IsA("RemoteEvent")) then return false, "ไม่พบ RemoteEvent " .. n end
+        CR[n] = r
+    end
+    CR.FightMode = f:FindFirstChild("FightMode")
+    return true
+end
+
+function validVec(v)
+    return typeof(v) == "Vector3" and v.X == v.X and v.Y == v.Y and v.Z == v.Z and v.Magnitude < 1e5
+end
+
+function myRoot()
+    local ch = player.Character
+    local r = ch and ch:FindFirstChild("HumanoidRootPart")
+    if r and r:IsA("BasePart") and validVec(r.Position) then return r, ch end
+    return nil, ch
+end
+
+function fightState(model)
+    local ok, s = pcall(function() return model:GetAttribute("FightState") end)
+    return ok and s or nil
+end
+
+-- ฟังก์ชันคณิตล้วน (เช็คได้โดยไม่ต้องเปิดเกม): จุดบนเป้าที่ขยับเข้าหาตัวเราไม่เกิน dist stud
+function pullToward(from, to, dist)
+    local d = to - from
+    if d.Magnitude < 1e-3 then return from end
+    return from + d.Unit * math.min(dist, d.Magnitude)
+end
+
+-- ----- ข้อมูลเกม (อ่านตอนรัน ไม่ฮาร์ดโค้ด) -----
+local function loadGameData()
+    if AF.data then return AF.data end
+    local f = ReplicatedStorage:FindFirstChild("Combat")
+    local m = f and f:FindFirstChild("CombatConfig")
+    if not (m and m:IsA("ModuleScript")) then AF.dataErr = "ไม่พบ ReplicatedStorage.Combat.CombatConfig" return nil, AF.dataErr end
+    local ok, C = pcall(require, m)
+    if not ok or type(C) ~= "table" then AF.dataErr = "require CombatConfig ไม่สำเร็จ: " .. tostring(C) return nil, AF.dataErr end
+    if type(C.Moves) ~= "table" then AF.dataErr = "CombatConfig.Moves ไม่ใช่ตาราง" return nil, AF.dataErr end
+    AF.data, AF.dataErr = C, nil
+    return C
+end
+
+-- ----- เรขาคณิตระยะท่า (สูตรจาก Combat.FighterAnim / Combat.Strikes.armLengths) -----
+local function motor(model, name)
+    -- ข้อต่อของเกมนี้เป็น AnimationConstraint (Combat.PhysicsBody.joints ไล่ GetDescendants เก็บตามชื่อ) ไม่ใช่ Motor6D
+    local m = model:FindFirstChild(name, true)
+    if m and (m:IsA("AnimationConstraint") or m:IsA("Motor6D")) then return m end
+    return nil
+end
+
+local function armLengths(model, arm)
+    local sh, el, wr = motor(model, arm .. "Shoulder"), motor(model, arm .. "Elbow"), motor(model, arm .. "Wrist")
+    if not (sh and el and wr) then return nil end
+    local upper = (sh.C1.Position - el.C0.Position).Magnitude
+    local fore = (el.C1.Position - wr.C0.Position).Magnitude + wr.C1.Position.Magnitude
+    return upper, fore
+end
+
+-- คืน (จุดเริ่มวัด, ระยะถึง stud, ข้อมูลท่า, ประมาณจากขนาดชิ้นส่วนไหม) หรือ nil, เหตุผล
+-- ลำดับ: อ่านข้อต่อจริงตามสูตรเกม -> ถ้าไม่เจอข้อต่อ ประมาณจากขนาดชิ้นส่วนแขน/ขา (ติดป้าย ~ ใน HUD)
+local function moveGeometry(C, model, name)
+    local function partOf(m, n)
+        local p = m:FindFirstChild(n, true)
+        if p and p:IsA("BasePart") then return p end
+        return nil
+    end
+    local M = C.Moves[name]
+    if type(M) ~= "table" then return nil, "ไม่มีท่า " .. name .. " ใน CombatConfig.Moves" end
+    if M.Arm then
+        local a, b = armLengths(model, M.Arm)
+        local ut = partOf(model, "UpperTorso")
+        local sh = motor(model, M.Arm .. "Shoulder")
+        if a and ut and sh then
+            local origin = (ut.CFrame * sh.C0).Position
+            if (M.Coil or 0) > 0.3 then origin = ut.Position end
+            return origin, (a + b) * ((M.Range or 0.95) + (M.Reach or 0)), M, false
+        end
+        -- สำรอง: ความยาวแขนจากขนาดชิ้นส่วน R15 (ต้นแขน + ปลายแขน + ครึ่งมือ)
+        local ua, la, hd = partOf(model, M.Arm .. "UpperArm"), partOf(model, M.Arm .. "LowerArm"), partOf(model, M.Arm .. "Hand")
+        if ut and ua and la then
+            local len = ua.Size.Y + la.Size.Y + (hd and hd.Size.Y * 0.5 or 0)
+            return ut.Position, len * ((M.Range or 0.95) + (M.Reach or 0)), M, true
+        end
+        local hrp = model:FindFirstChild("HumanoidRootPart")
+        if hrp and hrp:IsA("BasePart") then -- ค่าเดาสุดท้าย (ไม่ใช่ข้อมูลเกม) ให้ระบบยังขยับได้ ติดป้าย ~
+            return hrp.Position, 2.4 * ((M.Range or 0.95) + (M.Reach or 0)), M, true
+        end
+        local miss = {}
+        if not ut then miss[#miss + 1] = "UpperTorso" end
+        if not ua then miss[#miss + 1] = M.Arm .. "UpperArm" end
+        if not la then miss[#miss + 1] = M.Arm .. "LowerArm" end
+        if not sh then miss[#miss + 1] = M.Arm .. "Shoulder(joint)" end
+        return nil, "ไม่พบ: " .. table.concat(miss, ", ")
+    elseif M.Leg then
+        local lt = partOf(model, "LowerTorso")
+        local hip = motor(model, M.Leg .. "Hip")
+        local k
+        if M.Path == "Round" then k = 0.9 elseif M.Path == "Knee" then k = 0.45 elseif M.Path == "Wheel" then k = 1.05 else k = 0.95 end
+        local th, sn = model:GetAttribute("Thigh"), model:GetAttribute("Shin")
+        if lt and hip then
+            return (lt.CFrame * hip.C0).Position, ((th or 1) + (sn or 1)) * k, M, false -- fallback 1+1 เป็นของเกมเอง
+        end
+        local ul, ll = partOf(model, M.Leg .. "UpperLeg"), partOf(model, M.Leg .. "LowerLeg")
+        if lt and ((th and sn) or (ul and ll)) then
+            local len = (th and sn) and (th + sn) or (ul.Size.Y + ll.Size.Y)
+            return lt.Position, len * k, M, true
+        end
+        local hrp2 = model:FindFirstChild("HumanoidRootPart")
+        if hrp2 and hrp2:IsA("BasePart") then
+            return hrp2.Position, 3.0 * k, M, true
+        end
+        return nil, "ไม่พบ: " .. (lt and "" or "LowerTorso ") .. (ul and "" or M.Leg .. "UpperLeg ") .. (ll and "" or M.Leg .. "LowerLeg")
+    end
+    return nil, "ท่า " .. name .. " ไม่ใช่ท่าแขน/ขา"
+end
+
+local function stepCapOf(C, model, M)
+    local sr = 1
+    if type(C.stepReach) == "function" then
+        local ok, v = pcall(C.stepReach, model, M.Arm ~= nil)
+        if ok and type(v) == "number" and v == v then sr = v end
+    end
+    return (M.StepIn or 1.6) * sr
+end
+
+-- ----- เป้าหมาย -----
+local function isAlive(model)
+    local st = fightState(model)
+    if st and COMBAT.deadStates[st] then return false end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health <= 0 then return false end
+    return true
+end
+
+function candidateModels()
+    local list, me = {}, player.Character
+    local dup = {}
+    local function add(m)
+        if typeof(m) == "Instance" and m:IsA("Model") and m ~= me and not dup[m] and m.Parent then
+            dup[m] = true
+            list[#list + 1] = m
+        end
+    end
+    if cb.players then
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= player and p.Character then add(p.Character) end
+        end
+    end
+    if cb.bots then
+        for _, fname in ipairs(COMBAT.botFolders) do
+            local f = workspace:FindFirstChild(fname)
+            if f then
+                for _, m in ipairs(f:GetChildren()) do add(m) end
+            end
+        end
+        -- นักสู้ที่เคยเป็นผู้โจมตีใน Move ขาเข้า (ข้อมูลจริงจาก remote ไม่ต้องรู้ชื่อโฟลเดอร์)
+        for m, t in pairs(AF.seen) do
+            if m.Parent and os.clock() - t < 120 then add(m) else AF.seen[m] = nil end
+        end
+    end
+    return list
+end
+
+local function nearestTarget(root, maxDist)
+    local best, bd
+    for _, m in ipairs(candidateModels()) do
+        local r = m:FindFirstChild("HumanoidRootPart")
+        if r and r:IsA("BasePart") and validVec(r.Position) and isAlive(m) then
+            local d = (r.Position - root.Position).Magnitude
+            if d <= maxDist and (not bd or d < bd) then best, bd = m, d end
+        end
+    end
+    return best, bd
+end
+
+-- ----- ส่ง Block (รูปแบบจาก Spy.txt: Block(bool, false, เวลา server, nil)) -----
+function fireBlock(down)
+    if not CR.Block then return end
+    local ok = pcall(function() CR.Block:FireServer(down, false, workspace:GetServerTimeNow(), nil) end)
+    if ok then
+        cb.sent.block += 1
+        cb.blocking = down
+    end
+end
+
+-- ท่าที่ผู้อื่นเล็งมาที่ตัวเรา: ยกการ์ดถ้าท่านั้น "ถึงตัวเรา" ตามสูตรระยะของเกม ถือเท่าช่วง Windup+Active
+local function onIncomingMove(attacker, moveName, aimPos, part)
+    if typeof(attacker) == "Instance" and attacker:IsA("Model") then AF.seen[attacker] = os.clock() end
+    if not (cb.blockOn and alive) then return end
+    if typeof(attacker) ~= "Instance" or not attacker:IsA("Model") then return end
+    local _, me = myRoot()
+    if not me or attacker == me then return end
+    if typeof(part) ~= "Instance" or not part:IsDescendantOf(me) then return end
+    local st = fightState(me)
+    if st and COMBAT.deadStates[st] then return end
+    if cb.busy then return end -- ตัวเกมเองก็ปล่อยการ์ดตอนเราออกท่า (Spy.txt: Move แล้ว Block false พร้อมกัน)
+
+    local hold, threat, why = cb.hold, true, "ไม่ทราบระยะผู้โจมตี"
+    local C = loadGameData()
+    if C and type(moveName) == "string" and type(C.Moves[moveName]) == "table" then
+        local M = C.Moves[moveName]
+        hold = (M.Windup or 0.2) + (M.Active or 0.2) + 0.12 -- 0.12 เผื่อท้ายท่า uncalibrated
+        local o, reach = moveGeometry(C, attacker, moveName)
+        if o and part:IsA("BasePart") then
+            local gap = (part.Position - o).Magnitude - reach
+            local cap = stepCapOf(C, attacker, M)
+            threat = gap <= cap + cb.blockGap
+            why = ("%s ขาด %.1f (ก้าว %.1f)"):format(moveName, gap, cap)
+        end
+    end
+    if not threat then cb.status = "ไม่กัน: " .. why return end
+    if not cb.blocking then fireBlock(true) end
+    cb.blockUntil = math.max(cb.blockUntil, os.clock() + hold)
+    cb.status = ("กัน %s (%.2fs)"):format(tostring(moveName), hold)
+end
+
+local function onHitFx(...)
+    local a = table.pack(...)
+    local _, me = myRoot()
+    if me and a[4] == me and type(a[3]) == "boolean" then
+        cb.hit.total += 1
+        if a[3] then cb.hit.a3true += 1 else cb.hit.a3false += 1 end
+    end
+end
+
+function ensureCombat()
+    local ok, err = resolveCombat()
+    if not ok then return false, err end
+    if not cb.wired then
+        cb.wired = true
+        track(CR.Move.OnClientEvent:Connect(function(...) pcall(onIncomingMove, ...) end))
+        track(CR.HitFx.OnClientEvent:Connect(function(...) pcall(onHitFx, ...) end))
+    end
+    return true
+end
+
+-- ----- กดปุ่มจริง (วิธีเดียวกับสคริปต์ 2K: keypress / virtualinput / mouse1click) -----
+local function envFn(name)
+    local f
+    pcall(function() f = env[name] end)
+    if type(f) ~= "function" then pcall(function() f = _G[name] end) end
+    return type(f) == "function" and f or nil
+end
+local IN = {
+    keypress = envFn("keypress"), keyrelease = envFn("keyrelease"), virtualinput = envFn("virtualinput"),
+    m1click = envFn("mouse1click"), m2click = envFn("mouse2click"),
+    m1press = envFn("mouse1press"), m1release = envFn("mouse1release"),
+    m2press = envFn("mouse2press"), m2release = envFn("mouse2release"),
+}
+
+-- ช่องทางของเกมเอง: PlayerScripts.TouchInput.hold/let ฉีด input ปลอมเข้า FighterController.began ตรงๆ
+-- (ดูจาก dump: began เช็ค CombatConfig.DefaultKeys[ท่า] เทียบ KeyCode/UserInputType ของ input) ไม่ต้องพึ่ง keypress
+function IN.touch()
+    if IN.ti ~= nil then return IN.ti or nil end
+    local ps = player:FindFirstChild("PlayerScripts")
+    local m = ps and ps:FindFirstChild("TouchInput")
+    local ok, r = false, nil
+    if m then ok, r = pcall(require, m) end
+    IN.ti = (ok and type(r) == "table" and type(r.hold) == "function" and type(r.let) == "function") and r or false
+    return IN.ti or nil
+end
+
+function IN.tap(code)
+    local t = IN.touch()
+    if not t then return false end
+    local ok = pcall(t.hold, code, "txauto")
+    task.delay(0.07, function() pcall(t.let, code, "txauto") end)
+    return ok
+end
+
+local function canInput(spec)
+    if not spec then return false end
+    if IN.touch() then return true end
+    if spec.m == 1 then return IN.m1click ~= nil or (IN.m1press ~= nil and IN.m1release ~= nil) end
+    if spec.m == 2 then return IN.m2click ~= nil or (IN.m2press ~= nil and IN.m2release ~= nil) end
+    if spec.k then return IN.keypress ~= nil or IN.virtualinput ~= nil end
+    return false
+end
+
+local function pressKeyCode(code)
+    if IN.keypress then
+        pcall(IN.keypress, code)
+        if IN.keyrelease then task.delay(0.05, function() pcall(IN.keyrelease, code) end) end
+        return true
+    end
+    if IN.virtualinput then
+        pcall(IN.virtualinput, "KeyCode", code, 1)
+        task.delay(0.05, function() pcall(IN.virtualinput, "KeyCode", code, 0) end)
+        return true
+    end
+    return false
+end
+
+local function pressMouse(btn)
+    if btn == 1 then
+        if IN.m1click then pcall(IN.m1click) return true end
+        if IN.m1press and IN.m1release then pcall(IN.m1press) task.delay(0.05, function() pcall(IN.m1release) end) return true end
+    else
+        if IN.m2click then pcall(IN.m2click) return true end
+        if IN.m2press and IN.m2release then pcall(IN.m2press) task.delay(0.05, function() pcall(IN.m2release) end) return true end
+    end
+    return false
+end
+
+local function doInput(spec)
+    if cb.inputVia ~= "exec" then
+        local code = spec.m == 1 and Enum.UserInputType.MouseButton1 or spec.m == 2 and Enum.UserInputType.MouseButton2 or spec.k
+        if code and IN.tap(code) then return true end
+    end
+    if spec.m then return pressMouse(spec.m) end
+    return pressKeyCode(spec.k)
+end
+
+-- ปุ่มของท่าจาก CombatConfig.Keys (ปุ่มดีฟอลต์ของเกม ถ้าผู้เล่นตั้งปุ่มใหม่ในเกม ต้องแก้ให้ตรงเอง)
+local function inputSpecFor(C, action)
+    local list = type(C.Keys) == "table" and C.Keys[action]
+    if type(list) ~= "table" then return nil end
+    for _, k in ipairs(list) do
+        if k == Enum.UserInputType.MouseButton1 then return { m = 1 } end
+        if k == Enum.UserInputType.MouseButton2 then return { m = 2 } end
+        if typeof(k) == "EnumItem" and k.EnumType == Enum.KeyCode then
+            local n = k.Name
+            if not (n:find("^Button") or n:find("^DPad") or n:find("^Thumbstick")) then return { k = k } end
+        end
+    end
+    return nil
+end
+
+local INPUT_ACTION = { -- ท่าที่มีปุ่มใน CombatConfig.Keys (เข่าไม่มีปุ่มของตัวเอง จึงใช้ได้เฉพาะโหมด Remote)
+    Jab = "Jab", Cross = "Cross", LeftSwing = "LeftSwing", RightSwing = "RightSwing",
+    LeftUppercut = "LeftUppercut", RightUppercut = "RightUppercut", RearRound = "RearRound", LeadRound = "LeadRound",
+}
+
+local function faceTo(pos)
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local p = cam.CFrame.Position
+    pcall(function() cam.CFrame = CFrame.lookAt(p, Vector3.new(pos.X, p.Y, pos.Z)) end)
+end
+
+-- เดินเข้าหา: ต่อ Humanoid:Move ทุก Heartbeat (ControlModule ของ Roblox เรียกทับทุกเฟรม) ยังไม่ยืนยันว่าเกมนี้ยอมรับ
+local function setMoveDir(dir) AF.moveDir = dir end
+track(game:GetService("RunService").Heartbeat:Connect(function()
+    local d = AF.moveDir
+    if not d or not (alive and cb.strikeOn) then return end
+    local ch = player.Character
+    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    if hum then pcall(function() hum:Move(d, false) end) end
+end))
+
+-- ----- เลือกท่าจากระยะ -----
+local ARM_MOVES = { "Jab", "Cross", "LeftSwing", "RightSwing", "LeftUppercut", "RightUppercut" }
+local LEG_MOVES = { "LeadRound", "RearRound", "RearKnee", "LeadKnee" }
+
+local function poolFor(style)
+    local out = {}
+    if style ~= STYLE_LEGS then for _, n in ipairs(ARM_MOVES) do out[#out + 1] = n end end
+    if style ~= STYLE_ARMS then for _, n in ipairs(LEG_MOVES) do out[#out + 1] = n end end
+    return out
+end
+
+local function useModeFor(C, name)
+    local spec = INPUT_ACTION[name] and inputSpecFor(C, INPUT_ACTION[name]) or nil
+    local inputOk = spec ~= nil and canInput(spec)
+    if cb.mode == "remote" then return "remote", nil end
+    if cb.mode == "input" then return inputOk and "input" or nil, spec end
+    return inputOk and "input" or "remote", spec
+end
+
+-- ตารางระยะของทุกท่ากับเป้านี้ + ท่าที่เลือก (ฟังก์ชันนี้ไม่ส่งอะไรไปเซิร์ฟเวอร์)
+local function planAttack(C, me, tgt, part)
+    local rows, usable = {}, {}
+    local stam = me:GetAttribute("Stamina")
+    local dMin
+    for _, name in ipairs(poolFor(cb.style)) do
+        local o, reach, M, est = moveGeometry(C, me, name)
+        if o then
+            local cap = stepCapOf(C, me, M)
+            local d = (part.Position - o).Magnitude
+            local gap = d - reach
+            local how, spec = useModeFor(C, name)
+            local stamOk = not (cb.saveStamina and type(stam) == "number" and type(M.Stamina) == "number" and stam < M.Stamina)
+            local row = { name = name, M = M, est = est, reach = reach, cap = cap, d = d, gap = gap, how = how, spec = spec, stamOk = stamOk,
+                arm = M.Arm ~= nil, knee = M.Path == "Knee" }
+            row.ok = gap <= cb.lungeShare * cap and how ~= nil and stamOk
+            rows[#rows + 1] = row
+            if row.ok then usable[#usable + 1] = row end
+            if row.arm and (not dMin or d < dMin) then dMin = d end
+        else
+            rows[#rows + 1] = { name = name, err = reach }
+        end
+    end
+    -- ย่าน: ประชิด = ใกล้กว่า closeFrac ของระยะแขนที่สั้นสุด → อัปเปอร์คัต/ฮุก/เข่า; กลาง = ท่าแขน; ไกล = เตะ
+    local shortest
+    for _, r in ipairs(rows) do
+        if r.reach and r.arm and (not shortest or r.reach < shortest) then shortest = r.reach end
+    end
+    local close = dMin and shortest and dMin <= cb.closeFrac * shortest or false
+    local pool, band = {}, "ไกลเกิน"
+    if close then
+        for _, r in ipairs(usable) do
+            local p = r.M.Path
+            if p == "Uppercut" or p == "Swing" or r.knee then pool[#pool + 1] = r end
+        end
+        if #pool > 0 then band = "ประชิด" end
+    end
+    if #pool == 0 then
+        for _, r in ipairs(usable) do if r.arm then pool[#pool + 1] = r end end
+        if #pool > 0 then band = "กลาง (ท่าแขน)" end
+    end
+    if #pool == 0 then
+        for _, r in ipairs(usable) do if not r.arm then pool[#pool + 1] = r end end
+        if #pool > 0 then band = "ไกล (ท่าขา)" end
+    end
+    if #pool > 1 and AF.last then -- ไม่ซ้ำท่าเดิมถ้ามีทางเลือก
+        local filtered = {}
+        for _, r in ipairs(pool) do if r.name ~= AF.last then filtered[#filtered + 1] = r end end
+        if #filtered > 0 then pool = filtered end
+    end
+    local pick
+    if #pool > 0 then
+        local total, ws = 0, {}
+        for i, r in ipairs(pool) do
+            local w = (r.M.Damage or 1) / math.max(r.M.Stamina or 10, 1)
+            ws[i] = w
+            total += w
+        end
+        local x = math.random() * total
+        for i, r in ipairs(pool) do
+            x -= ws[i]
+            if x <= 0 then pick = r break end
+        end
+        pick = pick or pool[#pool]
+    end
+    return pick, band, rows
+end
+
+local function rowsText(rows)
+    local t = {}
+    for _, r in ipairs(rows) do
+        if r.err then
+            t[#t + 1] = ("%-13s ?  (%s)"):format(r.name, tostring(r.err))
+        else
+            t[#t + 1] = ("%-13s ถึง %.1f%s | ห่าง %.1f | ขาด %+.1f | ก้าว %.1f | %s%s"):format(
+                r.name, r.reach, r.est and "~" or "", r.d, r.gap, r.cap, r.ok and "ตีได้" or "ยัง", r.how and ("/" .. r.how) or "/ไม่มีวิธีออกท่า")
+        end
+    end
+    return table.concat(t, "\n")
+end
+
+-- ----- ออกท่า -----
+local function attackRemote(M, tgt, part, root, C, name)
+    local point = pullToward(part.Position, root.Position, 0.5)
+    if cb.blocking then fireBlock(false) end
+    local okM = pcall(function() CR.Move:FireServer(name, point, part, workspace:GetServerTimeNow()) end)
+    if okM then cb.sent.move += 1 end
+    -- หน่วง Move -> Strike ตามเวลาท่าใน CombatConfig (Windup + ครึ่ง Active) เทียบ Spy.txt เห็น 0.24-0.67 วินาที
+    task.wait(math.max(0.05, (M.Windup or 0.2) + 0.5 * (M.Active or 0.2) + cb.delayAdj))
+    local root2 = myRoot()
+    if not (alive and cb.strikeOn and root2 and tgt.Parent and part.Parent) then return false, "ยกเลิกก่อน Strike (เป้าหลุด/ปิดสวิตช์)" end
+    local _, me = myRoot()
+    local o, reach = moveGeometry(C, me, name)
+    if o then
+        local gap = (part.Position - o).Magnitude - reach
+        if gap > stepCapOf(C, me, M) then return false, ("ยกเลิกก่อน Strike: เป้าหลุดระยะ (ขาด %.1f)"):format(gap) end
+    end
+    local okS = pcall(function()
+        local spd = cb.clampSpeed and cb.clampSpeed(cb.speed) or cb.speed
+        CR.Strike:FireServer(name, tgt, part.Name, spd, point, cb.quality, workspace:GetServerTimeNow())
+    end)
+    if okS then cb.sent.strike += 1 end
+    return true
+end
+
+local function attackInput(M, spec, part)
+    if cb.face then faceTo(part.Position) end
+    if cb.blocking then fireBlock(false) end
+    local ok = doInput(spec)
+    if ok then cb.sent.input += 1 end
+    task.wait(0.06)
+    if ok then return true end
+    return false, "กดปุ่มไม่สำเร็จ"
+end
+
+local function lockOnKey(C)
+    local spec = inputSpecFor(C, "LockOn")
+    if spec and canInput(spec) then return doInput(spec) end
+    return false
+end
+
+local function fireFightMode()
+    local ok0, err0 = ensureCombat()
+    if not ok0 then return false, err0 end
+    if not CR.FightMode then return false, "ไม่พบ RemoteEvent FightMode" end
+    local _, me = myRoot()
+    if not me then return false, "ไม่มีตัวละคร" end
+    if fightState(me) == "Workout" or me:GetAttribute("InBout") == true
+        or player:GetAttribute("MatchState") == "Tutorial" or me:GetAttribute("LeagueRef") == true then
+        return false, "สถานะตอนนี้ไม่อนุญาตให้สลับ FightMode (Workout/InBout/Tutorial/League)"
+    end
+    CR.FightMode:FireServer(true) -- ส่งค่า bool ไม่ใช่การสลับ จึงไม่ปิดโหมดโดยไม่ตั้งใจ
+    return true
+end
+
+-- ----- วงรอบหลัก 1 รอบ -----
+local function fightStep()
+    local C, cerr = loadGameData()
+    if not C then cb.status = "อ่าน CombatConfig ไม่ได้ (ปิดการตัดสินใจ): " .. tostring(cerr) return end
+    local root, me = myRoot()
+    if not root then cb.status = "ไม่มีตัวละคร" AF.moveDir = nil return end
+    local st = fightState(me)
+    if st and COMBAT.deadStates[st] then cb.status = "ตัวเรา " .. st AF.moveDir = nil return end
+    if cb.busy then return end
+
+    local chase = cb.chase or C.LockOnRange or 18
+    local tgt, rootDist = nearestTarget(root, chase)
+    if not tgt then
+        AF.moveDir = nil
+        cb.status = ("ไม่มีเป้าในรัศมี %.0f stud (โฟลเดอร์ที่หา: %s + ผู้เล่น)"):format(chase, table.concat(COMBAT.botFolders, "/"))
+        AF.report = cb.status
+        return
+    end
+    local part = tgt:FindFirstChild(cb.partName) or tgt:FindFirstChild("HumanoidRootPart")
+    if not (part and part:IsA("BasePart") and validVec(part.Position)) then cb.status = "ไม่พบ " .. cb.partName .. " บนเป้า" AF.moveDir = nil return end
+
+    if cb.autoFightMode and not AF.fmSent then
+        AF.fmSent = true
+        local ok, e = fireFightMode()
+        if not ok then cb.status = "FightMode: " .. tostring(e) end
+    end
+    if cb.autoLock and os.clock() - AF.lastLock > 3 and rootDist <= (C.LockOnRange or 18) then
+        AF.lastLock = os.clock()
+        lockOnKey(C)
+    end
+
+    local pick, band, rows = planAttack(C, me, tgt, part)
+    AF.rows = rows
+    local head = ("เป้า %s | ห่างราก %.1f | ย่าน: %s"):format(tgt.Name, rootDist, band)
+    AF.report = head .. "\n" .. rowsText(rows)
+
+    if not pick then
+        -- ไม่มีท่าไหนถึง → เดินเข้า (ถ้าเปิด) เป้าหมายคือให้ท่าแขนที่สั้นสุดถึง
+        local need
+        for _, r in ipairs(rows) do
+            if r.gap and r.how and (not need or r.gap < need) then need = r.gap end
+        end
+        if cb.approach and need and need > 0 then
+            local dir = part.Position - root.Position
+            dir = Vector3.new(dir.X, 0, dir.Z)
+            if dir.Magnitude > 0.1 then setMoveDir(dir.Unit) end
+            cb.status = ("ไกลไป (ขาดอีก %.1f stud) → เดินเข้า | %s"):format(need, head)
+        else
+            AF.moveDir = nil
+            cb.status = ("ไม่มีท่าที่ถึง/ใช้ได้ | %s"):format(head)
+        end
+        if cb.face then faceTo(part.Position) end
+        return
+    end
+
+    AF.moveDir = nil
+    if os.clock() < AF.nextAt then return end
+    local M = pick.M
+    AF.last = pick.name
+    cb.busy = true
+    local ok, res, why = pcall(function()
+        if pick.how == "input" then
+            return attackInput(M, pick.spec, part)
+        end
+        return attackRemote(M, tgt, part, root, C, pick.name)
+    end)
+    cb.busy = false
+    if not ok then cb.status = "error: " .. tostring(res) return end
+    AF.nextAt = os.clock() + (M.Windup or 0.2) + (M.Active or 0.2) + (M.Recover or 0.3) + cb.interval
+    if res then
+        cb.status = ("ออก %s (%s) ระยะ %.1f ขาด %+.1f | %s"):format(pick.name, pick.how, pick.d, pick.gap, band)
+    else
+        cb.status = tostring(why)
+    end
+end
+
+function combatShutdown()
+    cb.blockOn, cb.strikeOn = false, false
+    AF.moveDir = nil
+    if cb.blocking then fireBlock(false) end
+end
+
+task.spawn(function()
+    while alive and not window._destroyed do
+        local now = os.clock()
+        if cb.blocking and now >= cb.blockUntil then fireBlock(false) end
+        if cb.strikeOn then
+            local ok, err = pcall(fightStep)
+            if not ok then cb.busy = false cb.status = "error: " .. tostring(err) end
+        else
+            AF.moveDir = nil
+        end
+        task.wait(0.05)
+    end
+end)
+
+-- ----- HUD สถานะบนจอ (ไม่ผูกกับ UI ตัวไหน) -----
+local hud = {}
+local function setHud(on)
+    if on and not hud.gui then
+        local parent = __txPick()
+        if not parent then return end
+        local sg = Instance.new("ScreenGui")
+        sg.Name = "MKN_" .. math.random(1000, 99999)
+        sg.ResetOnSpawn = false
+        sg.IgnoreGuiInset = true
+        sg.DisplayOrder = 1999999
+        local l = Instance.new("TextLabel")
+        l.AnchorPoint = Vector2.new(1, 0)
+        l.Position = UDim2.new(1, -8, 0, 64)
+        l.Size = UDim2.fromOffset(330, 0)
+        l.AutomaticSize = Enum.AutomaticSize.Y
+        l.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+        l.BackgroundTransparency = 0.45
+        l.TextColor3 = Color3.new(1, 1, 1)
+        l.TextWrapped = true
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.TextYAlignment = Enum.TextYAlignment.Top
+        l.Font = Enum.Font.Code
+        l.TextSize = 12
+        l.Text = "Auto Fight"
+        l.Parent = sg
+        sg.Parent = parent
+        hud.gui, hud.label = sg, l
+    end
+    if hud.gui then hud.gui.Enabled = on == true end
+end
+cleanups[#cleanups + 1] = function() if hud.gui then pcall(function() hud.gui:Destroy() end) end end
+task.spawn(function()
+    while alive and not window._destroyed do
+        if hud.label and hud.gui and hud.gui.Enabled then
+            pcall(function()
+                hud.label.Text = ("Auto Fight  ตี:%s กัน:%s\n%s\n---\n%s"):format(
+                    cb.strikeOn and "เปิด" or "ปิด", cb.blockOn and "เปิด" or "ปิด", cb.status, AF.report)
+            end)
+        end
+        task.wait(0.25)
+    end
+end)
+setHud(cb.hud)
+
+-- ----- UI -----
+cardCombat = T.fight:Card({ Title = "สถานะต่อสู้", Value = "ปิด", Description = "ส่ง/รับ Block, Move, Strike และ HitFx ของเรา", Accent = "None", Icon = "shield-alert" })
+cardHits = T.fight:Card({ Title = "HitFx ที่เป็นของเรา", Value = "0", Description = "arg3 true/false (ยังไม่ยืนยันความหมาย ตัวอย่างใน log: Strike speed=8 ให้ true)", Accent = "None", Icon = "activity" })
+
+local uiNotify = notify
+local function setStrike(v)
+    cb.strikeOn = v == true
+    if cb.strikeOn then
+        local ok, err = ensureCombat()
+        if not ok then
+            cb.strikeOn = false
+            uiNotify("Warning", "ต่อสู้", tostring(err), 4)
+            return
+        end
+        AF.fmSent = false
+    else
+        AF.moveDir = nil
+    end
+end
+local function setBlock(v)
+    cb.blockOn = v == true
+    if cb.blockOn then
+        local ok, err = ensureCombat()
+        if not ok then
+            cb.blockOn = false
+            uiNotify("Warning", "ต่อสู้", tostring(err), 4)
+        end
+    elseif cb.blocking then
+        fireBlock(false)
+    end
+end
+function IN.copyJoints()
+    local root, me = myRoot()
+    if not me then return uiNotify("Warning", "ข้อต่อ", "ไม่พบตัวละคร", 3) end
+    local L = { "ตัวละคร: " .. me:GetFullName(), "--- ข้อต่อ (AnimationConstraint/Motor6D) ---" }
+    local parts = {}
+    for _, d in ipairs(me:GetDescendants()) do
+        if d:IsA("AnimationConstraint") or d:IsA("Motor6D") then
+            L[#L + 1] = ("%s [%s] ใต้ %s"):format(d.Name, d.ClassName, d.Parent and d.Parent.Name or "?")
+        elseif d:IsA("BasePart") then
+            parts[#parts + 1] = ("%s(%.1f,%.1f,%.1f)"):format(d.Name, d.Size.X, d.Size.Y, d.Size.Z)
+        end
+    end
+    L[#L + 1] = "--- ชิ้นส่วน ---"
+    L[#L + 1] = table.concat(parts, " ")
+    L[#L + 1] = ("Attr Thigh=%s Shin=%s"):format(tostring(me:GetAttribute("Thigh")), tostring(me:GetAttribute("Shin")))
+    local ok = copyText(table.concat(L, "\n"))
+    uiNotify(ok and "Success" or "Info", "ข้อต่อ", ok and "คัดลอกแล้ว (ส่งกลับมาได้เลย)" or "executor ไม่มี setclipboard", 4)
+end
+local function copyRange()
+    local C = loadGameData()
+    local root, me = myRoot()
+    if not (C and root and me) then return uiNotify("Warning", "ตารางระยะ", "อ่านข้อมูลเกม/ตัวละครไม่ได้", 3) end
+    local tgt = nearestTarget(root, 60)
+    local part = tgt and (tgt:FindFirstChild(cb.partName) or tgt:FindFirstChild("HumanoidRootPart"))
+    if not part then return uiNotify("Warning", "ตารางระยะ", "ไม่มีเป้าในรัศมี 60 stud", 3) end
+    local _, band, rows = planAttack(C, me, tgt, part)
+    local text = ("เป้า %s ย่าน %s\n%s"):format(tgt.Name, band, rowsText(rows))
+    local ok = copyText(text)
+    uiNotify(ok and "Success" or "Info", "ตารางระยะ", ok and "คัดลอกแล้ว (ส่งกลับมาเพื่อปรับ)" or text, 6)
+end
+
+local MODE_MAP = { [MODE_AUTO] = "auto", [MODE_INPUT] = "input", [MODE_REMOTE] = "remote" }
+
+-- สร้างปุ่มชุดเดียวกันให้ทั้ง Prism และ AstraUI: S(ชื่อส่วน, ฝั่ง) คืน section ที่มี Toggle/Slider/Dropdown/Button
+-- ใส่ทั้ง Desc (Prism) และ Description + Id (AstraUI) ไลบรารีที่ไม่ใช้คีย์นั้นจะข้ามไป
+local function buildFightControls(S)
+    local a = S("ออโต้ต่อสู้ (เลือกท่าตามระยะ)", "Left")
+    a:Toggle({ Id = "af-strike", Name = "เปิดออโต้ต่อสู้", Desc = "เลือก ต่อย/เตะ/เข่า ตามระยะจริงของเป้า เดินเข้าถ้าไกล", Description = "เลือก ต่อย/เตะ/เข่า ตามระยะจริงของเป้า เดินเข้าถ้าไกล ยังไม่ได้ทดสอบในเกม", Default = false, Callback = setStrike })
+    a:Toggle({ Id = "af-block", Name = "กันอัตโนมัติเมื่อท่าเล็งมาที่ตัวเรา", Desc = "ดัก Move ขาเข้า กันเฉพาะท่าที่ถึงตัวเรา ถือเท่า Windup+Active", Description = "ดัก Move ขาเข้า กันเฉพาะท่าที่ถึงตัวเรา ถือเท่า Windup+Active ของท่านั้น", Default = false, Callback = setBlock })
+    a:Dropdown({ Id = "af-style", Name = "ชุดท่า", Options = { STYLE_AUTO, STYLE_ARMS, STYLE_LEGS }, Default = cb.style, Callback = function(c) cb.style = c end })
+    a:Dropdown({ Id = "af-mode", Name = "วิธีออกท่า", Desc = "กดปุ่มจริง = เกมเล่นแอนิเมชัน/ยิง Move+Strike เอง", Description = "กดปุ่มจริง = ฉีดปุ่มผ่าน TouchInput ของเกม (สำรอง keypress/mouse1click) เกมเล่นท่าและยิง Move เอง · ส่ง Remote = ยิงเอง", Options = { MODE_AUTO, MODE_INPUT, MODE_REMOTE }, Default = MODE_AUTO, Callback = function(c) cb.mode = MODE_MAP[c] or "auto" end })
+    a:Dropdown({ Id = "af-part", Name = "ชิ้นส่วนเป้าหมาย", Options = COMBAT.parts, Default = cb.partName, Callback = function(c) cb.partName = c end })
+    a:Toggle({ Id = "af-approach", Name = "เดินเข้าหาเมื่อไกล", Default = true, Callback = function(v) cb.approach = v == true end })
+    a:Toggle({ Id = "af-face", Name = "หันกล้องเข้าเป้า", Default = true, Callback = function(v) cb.face = v == true end })
+    a:Toggle({ Id = "af-stam", Name = "ประหยัดสตามินา (ไม่ออกท่าที่สตามินาไม่พอ)", Default = true, Callback = function(v) cb.saveStamina = v == true end })
+    a:Toggle({ Id = "af-fm", Name = "เข้า FightMode ตอนเริ่ม", Default = true, Callback = function(v) cb.autoFightMode = v == true end })
+    a:Toggle({ Id = "af-lock", Name = "กด T ล็อกเป้า (ยังไม่ทราบว่า T สลับหรือล็อกซ้ำ)", Default = false, Callback = function(v) cb.autoLock = v == true end })
+    a:Toggle({ Id = "af-players", Name = "ตีผู้เล่น", Default = true, Callback = function(v) cb.players = v == true end })
+    a:Toggle({ Id = "af-bots", Name = "ตีบอท/คู่ซ้อม (AIFighters, BoutBots, CareerTraining, ComparisonDummies)", Default = true, Callback = function(v) cb.bots = v == true end })
+    a:Toggle({ Id = "af-hud", Name = "แสดงสถานะ + ตารางระยะบนจอ", Default = true, Callback = function(v) cb.hud = v == true setHud(cb.hud) end })
+
+    local b = S("ปรับค่า (uncalibrated ทั้งหมด)", "Right")
+    b:Slider({ Id = "af-lunge", Name = "ออกท่าเมื่อขาดระยะ ≤ สัดส่วนก้าวเข้า", Desc = "0 = ต้องถึงระยะแขน/ขาเป๊ะ 1 = ใช้ก้าวเข้าเต็ม", Description = "0 = ต้องถึงระยะแขน/ขาเป๊ะ · 1 = ใช้ก้าวเข้า (StepIn) เต็มที่ · เดา", Min = 0, Max = 1, Step = 0.05, Default = 0.5, Callback = function(v) cb.lungeShare = tonumber(v) or 0.5 end })
+    b:Slider({ Id = "af-close", Name = "ประชิด = ระยะ ≤ สัดส่วนของระยะแขน", Description = "ประชิดจะใช้ อัปเปอร์คัต/ฮุก/เข่า · เดา", Min = 0.2, Max = 1, Step = 0.05, Default = 0.55, Callback = function(v) cb.closeFrac = tonumber(v) or 0.55 end })
+    b:Slider({ Id = "af-chase", Name = "รัศมีหาเป้า (stud)", Description = "ดีฟอลต์ 18 = CombatConfig.LockOnRange", Min = 6, Max = 40, Step = 1, Default = 18, Callback = function(v) cb.chase = tonumber(v) or 18 end })
+    b:Slider({ Id = "af-blockgap", Name = "เผื่อระยะตอนตัดสินใจกัน (stud)", Description = "กันเมื่อท่านั้นขาดระยะไม่เกิน ก้าวเข้า + ค่านี้ · เดา", Min = 0, Max = 8, Step = 0.5, Default = 3, Callback = function(v) cb.blockGap = tonumber(v) or 3 end })
+    b:Slider({ Id = "af-interval", Name = "พักหลังจบท่า (วินาที)", Min = 0.05, Max = 1.5, Step = 0.05, Default = 0.15, Callback = function(v) cb.interval = tonumber(v) or 0.15 end })
+    b:Slider({ Id = "af-delayadj", Name = "ชดเชยหน่วง Move→Strike (โหมด Remote)", Min = -0.2, Max = 0.4, Step = 0.01, Default = 0, Callback = function(v) cb.delayAdj = tonumber(v) or 0 end })
+    b:Slider({ Id = "af-speed", Name = "speed ใน Strike (โหมด Remote)", Description = "มัธยฐานใน log เก่า 17.7 (ช่วง 9.26-39.96)", Min = 8, Max = 40, Step = 0.1, Default = 17.7, Callback = function(v) cb.speed = tonumber(v) or 17.7 end })
+    b:Slider({ Id = "af-quality", Name = "quality ใน Strike (โหมด Remote)", Description = "มัธยฐานใน log เก่า 0.79 (ช่วง 0.307-0.996)", Min = 0.3, Max = 1, Step = 0.01, Default = 0.79, Callback = function(v) cb.quality = tonumber(v) or 0.79 end })
+    b:Button({ Name = "คัดลอกตารางระยะท่า ↔ เป้าใกล้สุด", Icon = "save", Callback = copyRange })
+    b:Button({ Name = "คัดลอกรายชื่อข้อต่อ/ชิ้นส่วนตัวละคร (ดีบัก)", Icon = "save", Callback = IN.copyJoints })
+end
+
+-- UI: ใช้ AstraUI เดิมในแท็บ "ต่อสู้" (ผู้ใช้สั่งไม่ใช้ Prism ของ 2K)
+buildFightControls(function(name, side) return T.fight:Section({ Name = name, Side = side or "Left", Icon = "shield-alert" }) end)
+
+end
+
+xpcall(function()
+
+----------------------------------------------------------------
+-- 5b) ต่อสู้ (ต่อ): FightMode / Stance / Slip / GetUp / Clinch / Takedown / Drive / Release / Shove / Single / Slam / ลงพื้น / Taunt / ตัวอ่านค่า
+--  ที่มาของ args (ทุกบรรทัดตามได้):
+--    PlayerScripts.FighterController (PlayerScripts_003.lua): Block/FightMode/Slip/GetUp/Stance/Grapple/Strike/Fell
+--    PlayerScripts.EmoteClient       (PlayerScripts_003.lua): Emote("taunt", key) / Emote("stop")
+--    Spy.txt: Move("Clinch"/"ClinchShot", Vector3, BasePart, เวลา) แล้วตาม Grapple("Clinch"/"Shot", Model, ความเร็วสัมพัทธ์) ห่าง 0.17-0.25 วินาที
+--  ค่าคงที่ที่ซอร์สอ้างถึงแต่ไม่ได้ส่งมา (CombatConfig.*, Combat.Grapple) อ่านจากโมดูลของเกมตอนรัน ไม่ฮาร์ดโค้ด
+--  ไม่ได้รันในเกมจริง: ทุกปุ่มด้านล่างยังไม่ผ่านการทดสอบ
+----------------------------------------------------------------
+local FA = {
+    gap = { slip = 0.6, grab = 0.5 },           -- uncalibrated: ระยะห่างขั้นต่ำระหว่างการส่ง (ฝั่งเรา)
+    grabRange = 6,                               -- uncalibrated: ระยะที่ยอมกอด/ลงพื้น (stud) ซอร์สใช้ 5 กับ ground-enter
+    delayClinch = 0.17, delayShot = 0.25,        -- จาก Spy.txt (23.36->23.53, 25.36->25.61) uncalibrated
+    driveGap = 0.25,                             -- FighterController ส่ง drive ซ้ำห่างอย่างน้อย 0.25 วินาที
+    lastSlip = 0, lastGrab = 0,
+    driveOn = false, autoGetUp = false,
+    status = "-",
+    sent = { grapple = 0, slip = 0, getup = 0, stance = 0, fightmode = 0, emote = 0 },
+    lastFightMode = nil,
+}
+
+-- ----- ตัวช่วยคณิตล้วน (เช็คได้โดยไม่ต้องเปิดเกม) -----
+-- ทิศแนวราบจาก a ไปหา b เป็นเวกเตอร์หน่วย ถ้าใกล้กันเกินไปคืน nil (ตามซอร์ส: ขนาด <= 0.05 ถือว่าไม่มีทิศ)
+local function flatUnit(a, b)
+    local d = b - a
+    local flat = Vector3.new(d.X, 0, d.Z)
+    if flat.Magnitude <= 0.05 then return nil end
+    return flat.Unit
+end
+
+-- ความเร็วสัมพัทธ์ที่ client ส่งใน Grapple(Grab, target, ค่านี้) สูตรจากซอร์ส (PostSimulation ใน FighterController)
+local function approachSpeed(myPos, myVel, tPos, tVel)
+    local u = flatUnit(myPos, tPos)
+    if not u then return 0 end
+    return (myVel - tVel):Dot(u)
+end
+
+-- ----- อ่านโมดูลของเกมตอนรัน (ไม่ฮาร์ดโค้ดตัวเลขที่ไม่มีในไฟล์ที่ส่งมา) -----
+local gm = {}
+local function gameModule(name)
+    if gm[name] ~= nil then return gm[name] or nil end
+    local f = ReplicatedStorage:FindFirstChild("Combat")
+    local m = f and f:FindFirstChild(name)
+    if not (m and m:IsA("ModuleScript")) then gm[name] = false return nil, "ไม่พบ Combat." .. name end
+    local ok, res = pcall(require, m)
+    if not ok or type(res) ~= "table" then gm[name] = false return nil, "require Combat." .. name .. " ไม่สำเร็จ: " .. tostring(res) end
+    gm[name] = res
+    return res
+end
+
+-- เดินตามคีย์ใน CombatConfig เช่น cfg("Grapple", "SlamHeight") คืน nil เมื่อไม่มีค่า (ไม่ใช่ 0)
+local function cfg(...)
+    local C = gameModule("CombatConfig")
+    if not C then return nil end
+    local v = C
+    for _, k in ipairs({ ... }) do
+        if type(v) ~= "table" then return nil end
+        v = v[k]
+    end
+    return v
+end
+
+local function grappleFn(name, ...)
+    local G = gameModule("Grapple")
+    if not G or type(G[name]) ~= "function" then return nil end
+    local ok, a, b = pcall(G[name], ...)
+    if ok then return a, b end
+    return nil
+end
+
+local function resolveFightRemotes()
+    local f = ReplicatedStorage
+    for _, seg in ipairs(COMBAT.remotesPath) do f = f and f:FindFirstChild(seg) end
+    if not f then return false, "ไม่พบ ReplicatedStorage.Combat.Remotes" end
+    for _, n in ipairs({ "Grapple", "Slip", "GetUp", "Stance", "FightMode", "Emote" }) do
+        local r = f:FindFirstChild(n)
+        CR[n] = (r and r:IsA("RemoteEvent")) and r or nil
+    end
+    return true
+end
+
+local function faReady(needRemote)
+    local ok, err = ensureCombat()
+    if not ok then return false, err end
+    local ok2, err2 = resolveFightRemotes()
+    if not ok2 then return false, err2 end
+    if needRemote and not CR[needRemote] then return false, "ไม่พบ RemoteEvent " .. needRemote end
+    local root, me = myRoot()
+    if not root then return false, "ไม่มีตัวละคร" end
+    return true, root, me
+end
+
+local function stateOf(model)
+    if typeof(model) ~= "Instance" then return nil end
+    local ok, s = pcall(function() return model:GetAttribute("FightState") end)
+    if not ok then return nil end
+    return s or "Active" -- ซอร์สใช้ (FightState or "Active")
+end
+
+local function pickWhere(origin, range, pred)
+    local best, bestD
+    for _, m in ipairs(candidateModels()) do
+        local r = m:FindFirstChild("HumanoidRootPart")
+        if r and r:IsA("BasePart") and validVec(r.Position) and pred(m, stateOf(m)) then
+            local d = (r.Position - origin).Magnitude
+            if d <= range and (not bestD or d < bestD) then best, bestD = m, d end
+        end
+    end
+    return best, bestD
+end
+
+local function taunting(me)
+    local f = cfg("taunting")
+    if type(f) ~= "function" then return nil end -- ไม่ทราบ: ไม่ใช้เป็นเงื่อนไข
+    local ok, r = pcall(f, me)
+    if ok then return r ~= nil end
+    return nil
+end
+
+-- ----- FightMode / Stance / Slip / GetUp -----
+local function sendFightMode(on)
+    local ok, root, me = faReady("FightMode")
+    if not ok then return false, root end
+    -- เงื่อนไขจากซอร์ส: ไม่ใช่ Workout / InBout / Tutorial / LeagueRef
+    if stateOf(me) == "Workout" or me:GetAttribute("InBout") == true
+        or player:GetAttribute("MatchState") == "Tutorial" or me:GetAttribute("LeagueRef") == true then
+        return false, "สถานะตอนนี้ไม่อนุญาตให้สลับ FightMode (Workout/InBout/Tutorial/League)"
+    end
+    CR.FightMode:FireServer(on == true)
+    FA.lastFightMode = on == true
+    FA.sent.fightmode += 1
+    return true
+end
+
+local function sendStance(southpaw)
+    local ok, root, me = faReady("Stance")
+    if not ok then return false, root end
+    if stateOf(me) ~= "Active" then return false, "ต้องอยู่สถานะ Active (ตอนนี้ " .. tostring(stateOf(me)) .. ")" end
+    if taunting(me) == true then return false, "กำลัง taunt อยู่" end
+    if cb.busy then return false, "กำลังออกท่าอยู่" end
+    pcall(function() me:SetAttribute("Southpaw", southpaw == true) end) -- ซอร์สตั้ง Attribute ฝั่งเราก่อนส่ง
+    CR.Stance:FireServer(southpaw == true)
+    FA.sent.stance += 1
+    return true
+end
+
+local SLIP_DIRS = { "Back", "Duck", "Left", "Right" } -- ค่าทั้งสี่ตัวมาจากซอร์ส (p366)
+local function sendSlip(dir)
+    local ok, root, me = faReady("Slip")
+    if not ok then return false, root end
+    local valid = false
+    for _, d in ipairs(SLIP_DIRS) do if d == dir then valid = true end end
+    if not valid then return false, "ทิศ Slip ไม่ถูกต้อง" end
+    if stateOf(me) ~= "Active" then return false, "ต้องอยู่สถานะ Active" end
+    local now = os.clock()
+    if now - FA.lastSlip < FA.gap.slip then return false, "ถี่เกินที่ตั้งไว้" end
+    -- ซอร์สหัก stamina ก่อนส่ง (CombatConfig.Slip.Stamina) ถ้าอ่านค่าได้ก็ไม่ส่งเมื่อ stamina ไม่พอ
+    local cost = cfg("Slip", "Stamina")
+    local stam = me:GetAttribute("Stamina")
+    if type(cost) == "number" and type(stam) == "number" and stam < cost then
+        return false, ("stamina ไม่พอ (%.1f < %.1f)"):format(stam, cost)
+    end
+    FA.lastSlip = now
+    CR.Slip:FireServer(dir, workspace:GetServerTimeNow())
+    FA.sent.slip += 1
+    return true
+end
+
+local function sendGetUp()
+    local ok, root, me = faReady("GetUp")
+    if not ok then return false, root end
+    if stateOf(me) ~= "OpenGuard" then return false, "GetUp ใช้ได้เมื่อ FightState = OpenGuard (ตอนนี้ " .. tostring(stateOf(me)) .. ")" end
+    CR.GetUp:FireServer()
+    FA.sent.getup += 1
+    return true
+end
+
+-- ----- กอด / ลงพื้น / drive / ปล่อย / ผลัก / single / slam -----
+local GRAB = {
+    Clinch = { move = "Clinch", part = "Head", grab = "Clinch" },        -- Spy.txt 23.36 -> 23.53
+    Takedown = { move = "ClinchShot", part = "LowerTorso", grab = "Shot" }, -- Spy.txt 25.36 -> 25.61
+}
+
+local function grabCycle(kind)
+    local def = GRAB[kind]
+    if not def then return false, "kind ไม่ถูกต้อง" end
+    if cb.busy then return false, "กำลังออกท่าอยู่" end
+    local ok, root, me = faReady("Grapple")
+    if not ok then return false, root end
+    if stateOf(me) ~= "Active" then return false, "ต้องอยู่สถานะ Active (ตอนนี้ " .. tostring(stateOf(me)) .. ")" end
+    if os.clock() - FA.lastGrab < FA.gap.grab then return false, "ถี่เกินที่ตั้งไว้" end
+    local tgt = pickWhere(root.Position, FA.grabRange, function(_, st) return not (st and COMBAT.deadStates[st]) end)
+    if not tgt then return false, "ไม่มีเป้าในระยะ " .. FA.grabRange end
+    local part = tgt:FindFirstChild(def.part)
+    if not (part and part:IsA("BasePart") and validVec(part.Position)) then return false, "ไม่พบ " .. def.part .. " บนเป้า" end
+    cb.busy = true
+    FA.lastGrab = os.clock()
+    local pass, e = pcall(function()
+        if cb.blocking then fireBlock(false) end
+        local point = pullToward(part.Position, root.Position, 0.5)
+        CR.Move:FireServer(def.move, point, part, workspace:GetServerTimeNow())
+        cb.sent.move += 1
+        task.wait(kind == "Clinch" and FA.delayClinch or FA.delayShot)
+        local r2 = myRoot()
+        local tr = tgt:FindFirstChild("HumanoidRootPart")
+        if not (alive and r2 and tr and tgt.Parent) then error("เป้าหลุดก่อนส่ง Grapple") end
+        local rel = approachSpeed(r2.Position, r2.AssemblyLinearVelocity, tr.Position, tr.AssemblyLinearVelocity)
+        CR.Grapple:FireServer(def.grab, tgt, rel)
+        FA.sent.grapple += 1
+        FA.status = ("%s -> %s (rel %.2f)"):format(def.grab, tgt.Name, rel)
+    end)
+    cb.busy = false
+    if not pass then return false, tostring(e) end
+    return true
+end
+
+-- drive: ส่งเวกเตอร์หน่วยแนวราบไปทางเป้า (ตามซอร์ส) และส่ง Vector3(0,0,0) เมื่อหยุด
+local function driveTick(force)
+    local ok, root, me = faReady("Grapple")
+    if not ok then return false, root end
+    if stateOf(me) ~= "Active" then return false, "ต้อง Active" end
+    local tgt = pickWhere(root.Position, FA.grabRange + 4, function(_, st) return not (st and COMBAT.deadStates[st]) end)
+    local tr = tgt and tgt:FindFirstChild("HumanoidRootPart")
+    if not tr then return false, "ไม่มีเป้า" end
+    local u = flatUnit(root.Position, tr.Position)
+    if not u then return false, "เป้าทับตัวเรา" end
+    CR.Grapple:FireServer("drive", u)
+    FA.sent.grapple += 1
+    return true
+end
+
+local function stopDrive()
+    FA.driveOn = false
+    if CR.Grapple then pcall(function() CR.Grapple:FireServer("drive", Vector3.new(0, 0, 0)) end) end
+end
+
+local function sendRelease()
+    local ok, root, me = faReady("Grapple")
+    if not ok then return false, root end
+    local holding = grappleFn("holding", me)
+    if not holding then return false, "ไม่ได้จับใครอยู่ (Combat.Grapple.holding ว่าง หรืออ่านโมดูลไม่ได้)" end
+    if grappleFn("takedown", me) then return false, "อยู่ระหว่าง takedown" end
+    local drop = grappleFn("drop", me)
+    if typeof(drop) ~= "Vector3" then return false, "Combat.Grapple.drop ไม่คืน Vector3" end
+    CR.Grapple:FireServer("release", drop)
+    FA.sent.grapple += 1
+    return true
+end
+
+local function sendShove()
+    local ok, root, me = faReady("Grapple")
+    if not ok then return false, root end
+    local holder = grappleFn("heldBy", me)
+    if not holder then return false, "ไม่มีใครจับเราอยู่ (shove ใช้สวนตอนโดนจับ)" end
+    local foot = cfg("Grapple", "ShoveFooting")
+    local raised = grappleFn("raised", holder, me)
+    if type(foot) ~= "number" or type(raised) ~= "number" then return false, "อ่าน ShoveFooting/raised ไม่ได้" end
+    if raised > foot then return false, "เท้าเราลอยเกินกว่าจะ shove" end
+    CR.Grapple:FireServer("shove", workspace:GetServerTimeNow())
+    FA.sent.grapple += 1
+    return true
+end
+
+local function sendSingle()
+    local ok, root, me = faReady("Grapple")
+    if not ok then return false, root end
+    local _, kind = grappleFn("holding", me)
+    if kind ~= "Kick" then return false, "ต้องจับขาที่เตะอยู่ (holding kind = Kick)" end
+    if cfg("Grapple", "SingleLeg", "On") ~= true then return false, "CombatConfig.Grapple.SingleLeg.On ไม่ใช่ true" end
+    CR.Grapple:FireServer("single")
+    FA.sent.grapple += 1
+    return true
+end
+
+local function sendSlam()
+    local ok, root, me = faReady("Grapple")
+    if not ok then return false, root end
+    local held = grappleFn("holding", me)
+    if not held then return false, "ไม่ได้จับใครอยู่" end
+    local height = cfg("Grapple", "SlamHeight")
+    local raised = grappleFn("raised", me, held)
+    if not grappleFn("lifting", me) then return false, "ยังไม่ได้ยกเป้า (ต้องยกมือก่อน)" end
+    if type(height) ~= "number" or type(raised) ~= "number" or raised < height then return false, "ยกยังไม่สูงพอ" end
+    CR.Grapple:FireServer("slam")
+    FA.sent.grapple += 1
+    return true
+end
+
+local GROUND_OK = { OpenGuard = true, Shelled = true, Down = true, Turtle = true } -- ตามซอร์ส
+local function sendGroundEnter()
+    local ok, root, me = faReady("Grapple")
+    if not ok then return false, root end
+    local tgt = pickWhere(root.Position, 5, function(_, st) return GROUND_OK[st] == true end)
+    if not tgt then return false, "ไม่มีเป้าที่ล้ม/OpenGuard/Turtle ในระยะ 5 stud" end
+    local tr = tgt:FindFirstChild("HumanoidRootPart")
+    local flat = tr and (tr.Position - root.Position) * Vector3.new(1, 0, 1)
+    if not flat or flat.Magnitude >= 5 then return false, "เป้าไกลเกิน 5 stud (แนวราบ)" end
+    CR.Grapple:FireServer("ground", "enter", tgt)
+    FA.sent.grapple += 1
+    return true
+end
+
+-- ----- Taunt (Emote) คีย์อ่านจาก Combat.Emotes ของเกมตอนรัน -----
+local function tauntKeys()
+    local E = gameModule("Emotes")
+    if not E or type(E.of) ~= "function" or type(E.get) ~= "function" then return {} end
+    local ok, set = pcall(E.of, player)
+    local out = {}
+    if ok and type(set) == "table" and type(set.Taunt) == "table" then
+        for key, id in pairs(set.Taunt) do
+            local okg, def = pcall(E.get, id)
+            if okg and def ~= nil then out[#out + 1] = key end
+        end
+    end
+    table.sort(out, function(a, b) return tostring(a) < tostring(b) end)
+    return out
+end
+
+local function sendTaunt(key)
+    local ok, root, me = faReady("Emote")
+    if not ok then return false, root end
+    if stateOf(me) ~= "Active" or me:GetAttribute("MatchHold") == true or me:GetAttribute("Emote") ~= nil then
+        return false, "ตอนนี้ taunt ไม่ได้ (ต้อง Active, ไม่ MatchHold, ไม่มี Emote ค้าง)"
+    end
+    CR.Emote:FireServer("taunt", key)
+    FA.sent.emote += 1
+    return true
+end
+
+local function sendEmoteStop()
+    local ok, err = faReady("Emote")
+    if not ok then return false, err end
+    CR.Emote:FireServer("stop")
+    FA.sent.emote += 1
+    return true
+end
+
+-- ----- ตัวอ่านค่า (อ่านอย่างเดียว) -----
+-- Attribute เหล่านี้ server เป็นผู้ตั้ง ฝั่ง client เขียนทับแล้วไม่ถูกส่งกลับไปที่ server จึงไม่มีโหมด "ล็อกค่า"
+local function readout(model)
+    if typeof(model) ~= "Instance" then return "-" end
+    local function g(n) local ok, v = pcall(function() return model:GetAttribute(n) end) return ok and v or nil end
+    local function num(v) return type(v) == "number" and ("%.1f"):format(v) or "?" end
+    return ("%s | Stamina %s/%s | Head %s | Rocked %s"):format(tostring(g("FightState") or "Active"),
+        num(g("Stamina")), num(g("StaminaMax") or cfg("MaxStamina")), num(g("Head")), num(g("Rocked")))
+end
+
+-- ----- UI -----
+local secMode = T.fight:Section({ Name = "โหมด / ท่าทาง", Side = "Left", Icon = "shield-alert" })
+local function reportResult(title, ok, err)
+    if ok then FA.status = title .. " ส่งแล้ว" else FA.status = title .. ": " .. tostring(err) end
+    notify(ok and "Success" or "Warning", "ต่อสู้", FA.status, 3)
+end
+
+local _, me0 = myRoot()
+FA.ui = { fightmode = true, southpaw = (me0 and me0:GetAttribute("Southpaw") == true) or false } -- ซอร์ส: ตัวแปร fight mode เริ่มที่ true
+secMode:Toggle({ Id = "fa-fightmode", Name = "FightMode", Description = "FightMode:FireServer(bool) ตามซอร์ส (ค่าเริ่มต้นฝั่ง client ในซอร์สคือเปิด) ใช้ไม่ได้ตอน Workout/InBout/Tutorial/League", Default = FA.ui.fightmode,
+    Callback = function(v)
+        v = v == true
+        if v == FA.ui.fightmode then return end
+        local ok, err = sendFightMode(v)
+        if ok then FA.ui.fightmode = v end
+        reportResult("FightMode", ok, err)
+    end })
+secMode:Toggle({ Id = "fa-southpaw", Name = "Southpaw (กลับข้าง)", Description = "ตั้ง Attribute Southpaw แล้วส่ง Stance(bool) ต้อง Active และไม่ taunt", Default = FA.ui.southpaw,
+    Callback = function(v)
+        v = v == true
+        if v == FA.ui.southpaw then return end
+        local ok, err = sendStance(v)
+        if ok then FA.ui.southpaw = v end
+        reportResult("Stance", ok, err)
+    end })
+secMode:Button({ Name = "GetUp (เมื่อ OpenGuard)", Icon = "navigation", Callback = function() reportResult("GetUp", sendGetUp()) end })
+secMode:Toggle({ Id = "fa-autogetup", Name = "Auto GetUp", Description = "ส่ง GetUp ทุกครั้งที่ FightState เป็น OpenGuard (ห่างกัน 1 วินาที)", Default = false,
+    Callback = function(v) FA.autoGetUp = v == true end })
+
+local secSlip = T.fight:Section({ Name = "Slip", Side = "Left", Icon = "activity" })
+for _, d in ipairs(SLIP_DIRS) do
+    secSlip:Button({ Name = "Slip " .. d, Icon = "activity", Callback = function() reportResult("Slip " .. d, sendSlip(d)) end })
+end
+secSlip:Slider({ Id = "fa-slipgap", Name = "ห่างกันกี่วินาที · uncalibrated", Min = 0.2, Max = 2, Step = 0.05, Default = 0.6, Callback = function(v) FA.gap.slip = tonumber(v) or 0.6 end })
+
+local secGrab = T.fight:Section({ Name = "กอด / ลงพื้น", Side = "Right", Icon = "navigation" })
+secGrab:Button({ Name = "Clinch เป้าใกล้สุด", Icon = "navigation", Callback = function() task.spawn(function() reportResult("Clinch", grabCycle("Clinch")) end) end })
+secGrab:Button({ Name = "Takedown (ClinchShot) เป้าใกล้สุด", Icon = "navigation", Callback = function() task.spawn(function() reportResult("Takedown", grabCycle("Takedown")) end) end })
+secGrab:Toggle({ Id = "fa-drive", Name = "Drive ไปทางเป้า", Description = "ส่ง Grapple(\"drive\", ทิศ) ซ้ำทุก 0.25 วินาที และส่งศูนย์เมื่อปิด", Default = false,
+    Callback = function(v)
+        if v == true then
+            local ok, err = faReady("Grapple")
+            if not ok then
+                FA.driveOn = false
+                notify("Warning", "ต่อสู้", tostring(err), 4)
+                return
+            end
+            FA.driveOn = true
+        else
+            stopDrive()
+        end
+    end })
+secGrab:Button({ Name = "Release (ปล่อยคนที่จับ)", Icon = "navigation", Callback = function() reportResult("Release", sendRelease()) end })
+secGrab:Button({ Name = "Shove (สวนตอนโดนจับ)", Icon = "navigation", Callback = function() reportResult("Shove", sendShove()) end })
+secGrab:Button({ Name = "Single leg", Icon = "navigation", Callback = function() reportResult("Single", sendSingle()) end })
+secGrab:Button({ Name = "Slam (หลังยกเป้าเอง)", Icon = "navigation", Callback = function() reportResult("Slam", sendSlam()) end })
+secGrab:Button({ Name = "ลงพื้นหาเป้าที่ล้ม (ground enter)", Icon = "navigation", Callback = function() reportResult("Ground", sendGroundEnter()) end })
+secGrab:Slider({ Id = "fa-grabrange", Name = "ระยะกอด (stud) · uncalibrated", Min = 2, Max = 12, Step = 0.5, Default = 6, Callback = function(v) FA.grabRange = tonumber(v) or 6 end })
+secGrab:Slider({ Id = "fa-grabgap", Name = "ห่างกันกี่วินาทีต่อการกอด · uncalibrated", Min = 0.2, Max = 3, Step = 0.05, Default = 0.5, Callback = function(v) FA.gap.grab = tonumber(v) or 0.5 end })
+
+local secTaunt = T.fight:Section({ Name = "Taunt / Emote", Side = "Right", Icon = "sparkles" })
+FA.tauntIdx = 0
+secTaunt:Button({ Name = "Taunt ช่องถัดไป (วนตามที่ตั้งไว้)", Icon = "sparkles",
+    Callback = function()
+        local keys = tauntKeys()
+        if #keys == 0 then return notify("Warning", "ต่อสู้", "อ่านรายการ Taunt จาก Combat.Emotes ไม่ได้ หรือยังไม่ได้ตั้งไว้", 4) end
+        FA.tauntIdx = (FA.tauntIdx % #keys) + 1
+        local key = keys[FA.tauntIdx]
+        reportResult("Taunt " .. tostring(key), sendTaunt(key))
+    end })
+secTaunt:Button({ Name = "หยุด Emote", Icon = "sparkles", Callback = function() reportResult("Emote stop", sendEmoteStop()) end })
+
+local secRead = T.fight:Section({ Name = "ค่าสถานะ (อ่านอย่างเดียว)", Side = "Right", Icon = "activity" })
+local readMe = secRead:Paragraph({ Title = "ตัวเรา", Content = "-" })
+local readTgt = secRead:Paragraph({ Title = "เป้าใกล้สุด", Content = "-" })
+local readFa = secRead:Paragraph({ Title = "ส่งไปแล้ว", Content = "-" })
+
+task.spawn(function()
+    local lastDrive, lastGetUp = 0, 0
+    while alive and not window._destroyed do
+        local now = os.clock()
+        if FA.driveOn and now - lastDrive >= FA.driveGap then
+            lastDrive = now
+            local ok, err = driveTick()
+            if not ok then FA.status = "drive: " .. tostring(err) end
+        end
+        if FA.autoGetUp and now - lastGetUp >= 1 then
+            local _, me = myRoot()
+            if me and stateOf(me) == "OpenGuard" then
+                lastGetUp = now
+                pcall(sendGetUp)
+            end
+        end
+        task.wait(0.05)
+    end
+end)
+
+task.spawn(function()
+    while alive and not window._destroyed do
+        local root, me = myRoot()
+        pcall(function()
+            readMe:SetContent(me and readout(me) or "ไม่มีตัวละคร")
+            local tgt = root and pickWhere(root.Position, 30, function() return true end)
+            readTgt:SetContent(tgt and (tgt.Name .. " | " .. readout(tgt)) or "ไม่มีในระยะ 30")
+            readFa:SetContent(("%s\ngrapple %d slip %d getup %d stance %d fightmode %d emote %d"):format(
+                FA.status, FA.sent.grapple, FA.sent.slip, FA.sent.getup, FA.sent.stance, FA.sent.fightmode, FA.sent.emote))
+        end)
+        task.wait(0.5)
+    end
+end)
+
+-- Auto Strike: บีบ speed ให้อยู่ในช่วง CombatConfig.MinImpactSpeed..MaxImpactSpeed ที่ซอร์สใช้ (อ่านตอนรัน ถ้าอ่านไม่ได้ก็ไม่บีบ)
+cb.clampSpeed = function(s)
+    local lo, hi = cfg("MinImpactSpeed"), cfg("MaxImpactSpeed")
+    if type(lo) == "number" and s < lo then s = lo end
+    if type(hi) == "number" and s > hi then s = hi end
+    return s
+end
+
+do
+    local prevShutdown = combatShutdown
+    combatShutdown = function()
+        FA.driveOn, FA.autoGetUp = false, false
+        pcall(stopDrive)
+        pcall(prevShutdown)
+    end
+end
+
+end, function(e) pcall(notify, "Error", "ต่อสู้", "บล็อกต่อสู้ใหม่ล้มเหลว: " .. tostring(e), 8) end)
+
+-- ===== Replay / Macro (ใช้กับ remote ที่ยังไม่รู้ความหมาย args) =====
+local replay = { on = false, sub = "", from = "", to = "", fixTime = true, interval = 2, count = 0, last = "-" }
+
+local function pickRecorded(sub)
+    sub = trim(sub):lower()
+    if sub == "" then return nil end
+    local exact, partial
+    for _, path in ipairs(rec.order) do
+        local lp = path:lower()
+        if lp:match("([^%.]+)$") == sub then exact = exact or path end
+        if not partial and lp:find(sub, 1, true) then partial = path end
+    end
+    local path = exact or partial
+    return path and rec.last[path] or nil, path
+end
+
+-- args ที่จำไว้ + แทนที่สตริงตรงตัว + ขยับค่าที่หน้าตาเป็นเวลา server (ค่ามากกว่า 1e9 และห่างจากเวลาตอนจับไม่เกิน 5 วินาที) ให้เป็นปัจจุบัน
+local function rebuildArgs(e, from, to, fixTime)
+    local out = { n = e.args.n }
+    local nowSrv = workspace:GetServerTimeNow()
+    for i = 1, e.args.n do
+        local v = e.args[i]
+        if type(v) == "string" and from ~= "" and v == from then
+            v = to
+        elseif fixTime and type(v) == "number" and v > 1e9 and math.abs(v - e.srv) < 5 then
+            v = nowSrv + (v - e.srv)
+        end
+        out[i] = v
+    end
+    return out
+end
+
+local function replayOnce()
+    local e, path = pickRecorded(replay.sub)
+    if not e then return false, "ยังไม่เคยจับ remote ชื่อนี้ ทำการกระทำในเกมมือ 1 ครั้งก่อน" end
+    local r = e.remote
+    if not (r and r.Parent) then return false, "remote ถูกลบแล้ว: " .. tostring(path) end
+    local a = rebuildArgs(e, replay.from, replay.to, replay.fixTime)
+    if e.cls == "RemoteFunction" then
+        local ok, res = pcall(function() return r:InvokeServer(table.unpack(a, 1, a.n)) end)
+        replay.count += 1
+        replay.last = ok and ("Invoke ได้ค่า " .. sline(res, 3, {})) or ("Invoke error " .. tostring(res))
+        return ok, replay.last
+    end
+    local ok, err = pcall(function() r:FireServer(table.unpack(a, 1, a.n)) end)
+    replay.count += 1
+    replay.last = ok and ("Fire " .. tostring(path)) or ("Fire error " .. tostring(err))
+    return ok, replay.last
+end
+
+local function recordedText()
+    local out = { "# remote ที่จับขาออกได้ตั้งแต่โหลดสคริปต์  (เวลา " .. os.date("%Y-%m-%d %H:%M:%S") .. ")" }
+    for _, path in ipairs(rec.order) do
+        local e = rec.last[path]
+        local parts = {}
+        for i = 1, e.args.n do
+            local ok, s = pcall(sline, e.args[i], 3, {})
+            parts[i] = ok and s or "<?>"
+        end
+        out[#out + 1] = ("%5d  %-22s %s(%s)"):format(e.n, e.cls, path, table.concat(parts, ", "))
+    end
+    return table.concat(out, "\n")
+end
+
+local secRep = T.replay:Section({ Name = "ยิงซ้ำการเรียกที่จับได้", Side = "Left", Icon = "rotate-ccw" })
+secRep:Paragraph({
+    Title = "วิธีใช้",
+    Content = "1) ทำการกระทำในเกมมือ 1 ครั้ง (เช่น ซ้อม 1 รอบ, แลกโค้ด, กดรับ Playtime) สคริปต์จะจำ args ล่าสุดของ remote ทุกตัวอัตโนมัติ ไม่ต้องเปิด Spy\n2) พิมพ์ชื่อ remote ด้านล่าง เช่น Workout, Claim\n3) กด Replay 1 ครั้ง หรือเปิด Loop\nนี่ไม่รู้ความหมาย args มันแค่ส่งซ้ำของจริงที่เกมส่งเอง ผลที่เซิร์ฟเวอร์ยอมรับยังไม่ยืนยัน",
+})
+secRep:Input({ Id = "rep-sub", Name = "ชื่อ remote (ส่วนของเส้นทาง)", Placeholder = "เช่น Workout", Default = "", Callback = function(v) replay.sub = tostring(v or "") end })
+secRep:Input({ Id = "rep-from", Name = "แทนที่สตริง: จาก (ไม่บังคับ)", Description = "เช่น โค้ดที่แลกไปมือ", Placeholder = "ALOHA", Default = "", Callback = function(v) replay.from = tostring(v or "") end })
+secRep:Input({ Id = "rep-to", Name = "แทนที่สตริง: เป็น", Placeholder = "THANKFUL", Default = "", Callback = function(v) replay.to = tostring(v or "") end })
+secRep:Toggle({ Id = "rep-fixtime", Name = "ปรับค่าเวลา server ให้เป็นปัจจุบัน", Description = "ขยับเฉพาะตัวเลข > 1e9 ที่ห่างจากเวลาตอนจับไม่เกิน 5 วินาที (เดาจากหน้าตาค่า)", Default = true, Callback = function(v) replay.fixTime = v == true end })
+secRep:Button({
+    Name = "Replay 1 ครั้ง", Icon = "zap",
+    Callback = function()
+        task.spawn(function()
+            local ok, msg = replayOnce()
+            notify(ok and "Success" or "Error", "Replay", tostring(msg), 4)
+        end)
+    end,
+})
+local secRep2 = T.replay:Section({ Name = "Loop / รายการ", Side = "Right", Icon = "save" })
+secRep2:Slider({ Id = "rep-interval", Name = "ห่างกันกี่วินาที", Min = 0.2, Max = 30, Step = 0.1, Default = 2, Callback = function(v) replay.interval = tonumber(v) or 2 end })
+secRep2:Toggle({
+    Id = "rep-loop", Name = "Loop ยิงซ้ำ", Description = "หยุดเองเมื่อ error 3 ครั้งติดกัน", Default = false,
+    Callback = function(v)
+        replay.on = v == true
+        if not replay.on then return end
+        task.spawn(function()
+            local bad = 0
+            while replay.on and alive and not window._destroyed do
+                local ok, msg = replayOnce()
+                if ok then bad = 0 else bad += 1 end
+                if bad >= 3 then
+                    replay.on = false
+                    notify("Error", "Replay", "หยุด Loop: " .. tostring(msg), 5)
+                    break
+                end
+                task.wait(math.max(0.2, replay.interval))
+            end
+        end)
+    end,
+})
+secRep2:Button({
+    Name = "เซฟรายการ remote ที่จำไว้ (Recorded.txt)", Icon = "save",
+    Callback = function()
+        if #rec.order == 0 then return notify("Warning", "Replay", "ยังไม่มีการเรียกขาออกที่จับได้ (ต้องมี hookmetamethod)", 4) end
+        local ok, msg = writeOut("Recorded.txt", recordedText())
+        notify(ok and "Success" or "Error", "Replay", ok and ("เซฟแล้ว " .. msg) or tostring(msg), 4)
+    end,
+})
+local repProg = secRep2:Paragraph({ Title = "สถานะ", Content = "ยังไม่ได้ยิง" })
+
+-- ===== หมวด "ยังทำไม่ได้": การ์ดสถานะ + สิ่งที่ขาด =====
+-- remotes = ชื่อ remote ที่เกี่ยวข้อง (ใช้เช็คว่า Spy เคยเห็นแล้วหรือยัง) ข้อมูลที่ขาดเขียนตามที่เห็นจริงในไฟล์ที่ส่งมาเท่านั้น
+local pendingCards = {}
+local function pending(tab, title, icon, missing, remotes)
+    local card = tab:Card({ Title = title, Value = "ยังทำไม่ได้", Description = missing, Accent = "None", Icon = icon })
+    pendingCards[#pendingCards + 1] = { card = card, remotes = remotes or {}, missing = missing }
+end
+
+pending(T.fight, "กอดขั้นสูง (backtake / reartake / lockstep / hooks / pummel / lift)", "navigation",
+    "args ของคำสั่งพวกนี้อยู่ในซอร์ส FighterController แต่ส่งตามสถานะภายในของโมดูล Combat.Grapple (startLock, lockRound, rearTake ฯลฯ) ซึ่งอยู่ใน CombatModules_001.lua ที่ยังไม่ได้ส่งมา ต้องการ: CombatModules_001.lua (Grapple, Ground, CombatConfig, FightRules, Emotes, FighterAnim)",
+    {})
+pending(T.train, "ฝึกอัตโนมัติ (Workout)", "trophy",
+    "ยังไม่มี log ตอนซ้อม ทำมือ 1 รอบแล้วใช้แท็บ Replay / Macro ยิงซ้ำ Workout หรือ Training ได้ (ความหมาย args ยังไม่รู้) ต้องการเพื่อทำให้ครบ: log 1 รอบ + ซอร์ส PlayerScripts ที่เรียก remote นี้",
+    { "Workout", "Training" })
+pending(T.train, "Career / Coach / Staff", "briefcase",
+    "CareerRemotes.Call เป็น RemoteFunction ยังไม่รู้ชื่อคำสั่งที่ส่งเข้าไป ต้องการ: log ตอนกดเมนู Career + ซอร์ส Career, Coach, Staff",
+    { "CareerRemotes", "Call" })
+pending(T.train, "เป้า / กระสอบ / ยิม", "activity",
+    "ยังไม่มีข้อมูล HeavyBagClient, GymClient ต้องการ: ซอร์สสองตัวนี้ + log ตอนต่อยกระสอบ",
+    {})
+
+pending(T.match, "เข้าแมตช์ / ยอมแพ้ / โหวต", "navigation",
+    "ยังไม่มี log ของ Match.Request, Bout.Vote, Bout.Skip ต้องการ: log ตอนเริ่ม/จบแมตช์ + ซอร์ส BoutClient, Referee, MatchConfig",
+    { "Match", "Bout" })
+pending(T.match, "บอท / AIStyle", "shield-alert",
+    "ยังไม่มี log ของ Bout.Bot, Remotes.AIStyle ต้องการ: log ตอนเริ่มสปาร์กับบอท + ซอร์ส Sparring",
+    { "Bot", "AIStyle", "AIStruck" })
+pending(T.match, "Ranked / League", "trophy",
+    "ยังไม่มี log ของ Ranked, LeagueRemote, LeagueCall ต้องการ: log ตอนเปิดหน้า Ranked/League + ซอร์ส Ranked, League",
+    { "League", "Record" })
+
+pending(T.shop, "แลกโค้ด", "shopping-bag",
+    "ยังไม่รู้ remote ที่ใช้แลกโค้ดและรูปแบบ args (ในไฟล์ spy ไม่มี) แต่รายชื่อโค้ดอยู่ในโมดูล Combat.Codes แลกมือ 1 โค้ดแล้วใช้แท็บ Replay พร้อม \"แทนที่สตริง\" เปลี่ยนเป็นโค้ดอื่นได้",
+    { "Codes" })
+pending(T.shop, "สปิน Perk / ร้านค้า / Pass", "sparkles",
+    "Perks.Request, Store.Request, Pass.Request เป็น RemoteFunction ยังไม่เห็นชื่อคำสั่ง ต้องการ: log ตอนสปิน/เปิดร้าน/รับรางวัล Pass + ซอร์ส PerkRolls, StoreConfig, PassConfig",
+    { "Perks", "Store", "Pass", "ShopRemotes", "Claim" })
+pending(T.shop, "รับรางวัล Playtime / Daily", "trophy",
+    "มี PlaytimeRemotes.Claim แต่ยังไม่เห็น args ต้องการ: log ตอนกดรับ 1 ครั้ง",
+    { "Claim", "Earned" })
+
+local secNoInfo = T.fight:Section({ Name = "อ่านก่อน", Side = "Right", Icon = "shield-alert" })
+secNoInfo:Paragraph({
+    Title = "ที่ทำไม่ได้ในแท็บนี้ และเหตุผล",
+    Content = "1) ล็อก HP/Stamina: ค่า Stamina, StaminaMax, Head, Rocked เป็น Attribute ที่ server ตั้ง ฝั่ง client เขียนทับไม่ถูกส่งกลับ จึงทำได้แค่อ่าน (ส่วน ค่าสถานะ)\n2) Fell: ซอร์สส่งเองจากฟิสิกส์ฝั่ง client ตอนเกมเห็นว่าล้ม ไม่ใช่การกระทำที่กดได้ จึงไม่ทำปุ่มปลอมรายงาน\n3) Escape / Takedown / Grab (remote): ไม่มีสคริปต์ใดใน PlayerScripts ที่ 113 ตัวเรียกสามตัวนี้เลย จึงไม่มี args ให้ยึด ใช้ Clinch / Takedown (ClinchShot) / Release ที่ทำให้แล้วแทน\n4) backtake / reartake / lockstep / hooks / pummel / lift: รอ CombatModules_001.lua"
+})
+secNoInfo:Paragraph({
+    Title = "ตรวจก่อนใช้ในเกม",
+    Content = "ทุกปุ่มเขียนจากซอร์สและ Spy.txt แต่ยังไม่เคยรันในเกม ให้เปิดแท็บ Remote Spy ไว้ กดทีละปุ่มแล้วดูว่า server ตอบ (Struck / HitFx / Grapple ขาเข้า) หรือเงียบ ตัวเลข uncalibrated ปรับที่สไลเดอร์"
+})
+
+-- ===== Preferences =====
+local secKeys = T.prefs:Section({ Name = "ปุ่มควบคุม", Side = "Left", Icon = "settings" })
+secKeys:Keybind({ Id = "toggle-ui-key", Name = "ปุ่มเปิด/ปิดหน้าต่าง", Default = Enum.KeyCode.RightShift, Callback = function(k) if k then pcall(function() window:SetToggleKey(k) end) end end })
+
+local SETTINGS_FILE = (probeFs() == "flat" and "TripleX_" or (FOLDER .. "/")) .. "CG_" .. tostring(game.PlaceId) .. "_" .. tostring(player.UserId) .. ".json"
+local secSave = T.prefs:Section({ Name = "บันทึก / โหลด", Side = "Left", Icon = "save" })
+secSave:Button({
+    Name = "บันทึกการตั้งค่า", Icon = "save",
+    Callback = function()
+        local ok, err = pcall(function()
+            if probeFs() == "none" then error("executor เขียนไฟล์ไม่ได้") end
+            writefile(SETTINGS_FILE, HttpService:JSONEncode(window:GetState()))
+        end)
+        notify(ok and "Success" or "Error", "บันทึก", ok and "บันทึกแล้ว" or tostring(err), 3)
+    end,
+})
+secSave:Button({
+    Name = "โหลดการตั้งค่า", Icon = "rotate-ccw",
+    Callback = function()
+        local ok, err = pcall(function()
+            if typeof(isfile) ~= "function" or not isfile(SETTINGS_FILE) then error("ยังไม่มีไฟล์ที่บันทึกไว้") end
+            local decoded = HttpService:JSONDecode(readfile(SETTINGS_FILE))
+            window:SetState(decoded)
+        end)
+        notify(ok and "Success" or "Error", "โหลด", ok and "โหลดแล้ว" or tostring(err), 3)
+    end,
+})
+
+----------------------------------------------------------------
+-- Unload
+----------------------------------------------------------------
+local function unload()
+    if not alive then return end
+    alive = false
+    spy.on = false
+    replay.on = false
+    srcOpt.running = false
+    pcall(combatShutdown)
+    env.__TripleXCG_out = nil
+    afk.on = false
+    pcall(fxRestore)
+    pcall(postApply, false)
+    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    for _, fn in ipairs(cleanups) do pcall(fn) end
+    if floatGui then pcall(function() floatGui:Destroy() end) end
+    pcall(function() window:Destroy() end)
+end
+env.__TripleXCG = unload
+
+local secUn = T.prefs:Section({ Name = "สคริปต์", Side = "Right", Icon = "shield-alert" })
+secUn:Button({ Name = "ปิดสคริปต์ (Unload)", Icon = "rotate-ccw", Callback = unload })
+
+----------------------------------------------------------------
+-- ลูปหลัก
+----------------------------------------------------------------
+task.spawn(function()
+    local lastFx = 0
+    while alive and not window._destroyed do
+        if fx.on and os.clock() - lastFx > 3 then
+            lastFx = os.clock()
+            fxSweep()
+        end
+        if spy.on and spy.autosave and #spy.buf > 0 and os.clock() - spy.lastSave > 10 then
+            spy.lastSave = os.clock()
+            writeOut("Spy.txt", spyText())
+        end
+        pcall(function() cardSpy:SetValue(spy.on and ("เปิด · " .. #spy.buf .. " / ดัก " .. spy.watchedCount) or "ปิด") end)
+        pcall(function() cardFile:SetValue(lastFile) end)
+        pcall(function() cardCombat:SetValue((cb.blockOn and "กัน " or "") .. (cb.strikeOn and "ตี " or "") .. "· " .. cb.status .. (" | ส่ง Move %d Strike %d Block %d"):format(cb.sent.move, cb.sent.strike, cb.sent.block)) end)
+        pcall(function() cardHits:SetValue(("%d (arg3 true %d / false %d)"):format(cb.hit.total, cb.hit.a3true, cb.hit.a3false)) end)
+        pcall(function() repProg:SetContent(("ยิงแล้ว %d ครั้ง | ล่าสุด: %s | จำไว้ %d remote"):format(replay.count, replay.last, #rec.order)) end)
+        pcall(function() srcProg:SetContent(srcOpt.progress ~= "" and srcOpt.progress or "ไม่ได้ทำงาน") end)
+        -- การ์ด "ยังทำไม่ได้": ถ้า Spy เคยเห็น remote ที่เกี่ยวข้อง ให้บอกจำนวน (ยังไม่ใช่ว่าฟีเจอร์พร้อม)
+        for _, pc in ipairs(pendingCards) do
+            local hit = 0
+            for path, c in pairs(spy.counts) do
+                local lp = path:lower()
+                for _, rn in ipairs(pc.remotes) do
+                    if lp:find(rn:lower(), 1, true) then hit += c.out + c.inn break end
+                end
+            end
+            pcall(function()
+                pc.card:SetValue(hit > 0 and ("เห็น remote แล้ว " .. hit .. " ครั้ง · ยังทำไม่ได้") or "ยังทำไม่ได้")
+            end)
+        end
+        pcall(function()
+            liveP:SetContent(("Spy: %s | บันทึกรวม %d | ขาออก: %s\nFX ที่ปิดไว้: %d | Anti-AFK: %s\nไฟล์ล่าสุด: %s"):format(
+                spy.on and "เปิด" or "ปิด", spy.total, (hookAvailable and env.__TripleXCG_hooked) and "ได้" or "ไม่ได้",
+                fx.count, afk.on and "เปิด" or "ปิด", lastFile))
+        end)
+        task.wait(0.8)
+    end
+end)
+
+end, function(e) return debug.traceback(tostring(e), 2) end)
+if not __tx_ok then __txNotice("สคริปต์ error: " .. tostring(__tx_err), 90, true) end
